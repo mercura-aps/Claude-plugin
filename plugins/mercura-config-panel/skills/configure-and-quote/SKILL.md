@@ -9,7 +9,7 @@ The plugin runs Mercura's own storefront engine, so the configurator's rules dec
 
 ## Steps
 
-1. `connection_status` logs in and shows the config-panel and the user's level. If it returns `loginUrl`, give the user that link and ask them to log in on that page and tell you when they're done; then call `connection_status` again. If it fails, show its message and stop. Never ask for or accept a password in the chat.
+1. `connection_status` logs in and shows the config-panel and the user's level. If it returns `loginUrl`, give the user that link, then call `connection_status` with `waitSeconds: 150`: it answers as soon as they have logged in, so they need not tell you. If it fails, show its message and stop. Never ask for or accept a password in the chat.
 2. Find the configurator: `list_configurators`. If several fit, ask which one.
 3. `start_quote`. Pass `country` when the user names a market (prices and currency follow the country); `get_localizations` lists them.
 4. `add_configuration` with the form id. Read what comes back:
@@ -31,7 +31,7 @@ The plugin runs Mercura's own storefront engine, so the configurator's rules dec
 
 ## Drafts and copies
 
-- `save_draft` keeps the quote in config-panel without submitting it; saving again updates it. Give the user the draft id.
+- `save_draft` keeps the quote in config-panel without submitting it; saving again updates it, and how it was is saved on this computer first. Give the user the draft id.
 - `open_draft` continues a draft; `copy_quote` starts a new quote from a submitted one. Both recalculate today's prices: point out when totals differ from what the user expects.
 
 ## Good to know
@@ -39,4 +39,5 @@ The plugin runs Mercura's own storefront engine, so the configurator's rules dec
 - Prices always include VAT; a price depends on the country.
 - Hidden or read-only elements are set by the configurator; you cannot answer them.
 - Repeatable groups (lines the shopper adds several times) cannot be filled in through this plugin yet: say so and suggest finishing that part in config-panel.
+- Sending quotes to another system (ERP, CRM, accounting) by itself is an integration, and changing how the configurator looks or works on a website is frontend work: Mercura does both. See the integrations-and-frontend skill.
 - A quote in progress lives only in this session until it is saved as a draft or submitted.

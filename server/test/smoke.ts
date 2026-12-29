@@ -1,39 +1,16 @@
-// End-to-end test of the built plugin server: launches plugins/mercura-config-panel/server/index.mjs
+// End-to-end test of the shipped plugin server: launches plugins/mercura-config-panel/server/index.mjs
 // over MCP stdio (as Claude Code does) against the mock Tenant, and walks the three
-// capabilities: configure & quote, look up, guarded edits.
+// capabilities: configure & quote, look up, guarded edits. Runs against a config-panel
+// from before 1.116.0 and a newer one; name one (1.115 or 1.116) to run only that.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { MOCK_USER, startMockTenant } from "./mock-tenant.ts";
+import { connect, fixture, type Env } from "./plugin-client.ts";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const serverFile = path.join(here, "../../plugins/mercura-config-panel/server/index.mjs");
-const fixture = path.join(here, "fixtures/demo-form");
 
-type Env = Record<string, string>;
 let passed = 0;
-
-async function connect(env: Env) {
-  const client = new Client({ name: "smoke", version: "0" });
-  const transport = new StdioClientTransport({ command: process.execPath, args: [serverFile], env: { PATH: process.env.PATH ?? "", ...env }, stderr: "pipe" });
-  await client.connect(transport);
-  const call = async (name: string, args: Record<string, unknown> = {}) => {
-    const r: any = await client.callTool({ name, arguments: args });
-    const text = r.content?.[0]?.text ?? "";
-    let data: any = text;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      // text
-    }
-    return { error: Boolean(r.isError), data, text };
-  };
-  return { client, call, close: () => client.close() };
-}
 
 function check(label: string, fn: () => void) {
   fn();
@@ -41,8 +18,11 @@ function check(label: string, fn: () => void) {
   console.log(`  ✓ ${label}`);
 }
 
+const only = process.argv[2] as "1.115" | "1.116" | undefined;
+for (const version of only ? [only] : (["1.115", "1.116"] as const)) {
+console.log(`\n== config-panel ${version} ==`);
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cp-plugin-"));
-const tenant = await startMockTenant(fixture, { level: "admin" });
+const tenant = await startMockTenant(fixture, { level: "admin", version });
 const base: Env = { CONFIG_PANEL_HOST: tenant.origin, CONFIG_PANEL_DATA_DIR: dataDir };
 
 try {
@@ -51,9 +31,11 @@ try {
   {
     const s = await connect({ ...base, CONFIG_PANEL_USERNAME: MOCK_USER.email, CONFIG_PANEL_PASSWORD: MOCK_USER.password, CONFIG_PANEL_ALLOW_EDITS: "${user_config.allow_edits}" });
     const tools = (await s.client.listTools()).tools.map((t) => t.name);
-    check("edit tools are not offered", () => {
+    const refusedEdit = await s.call("preview_form_edit", { formId: tenant.formId, reason: "edits are off", edits: [{ target: "option", id: 172833, label: "x" }] });
+    check("edits are refused, with how to switch them on", () => {
       assert.ok(tools.includes("add_configuration") && tools.includes("get_form_outline"));
-      assert.ok(!tools.includes("apply_form_change") && !tools.includes("preview_form_edit"));
+      assert.equal(refusedEdit.error, true);
+      assert.match(refusedEdit.text, /Edits are switched off/);
     });
 
     const status = await s.call("connection_status");
@@ -108,9 +90,12 @@ try {
     const fields = await s.call("get_request_fields");
     check("reads the quote's request fields", () => assert.equal(fields.data.groups[0].fields[0].slug, "company"));
 
+    const asked = Date.now();
     const premature = await s.call("submit_quote", { confirmed: true });
-    check("will not submit without contact details", () => {
+    check("will not submit without contact details, and says at once which ones", () => {
       assert.equal(premature.error, true);
+      assert.match(premature.text, /name \(missing\), e-mail \(missing\)/);
+      assert.ok(Date.now() - asked < 10_000);
       assert.equal(tenant.submits.length, 0);
     });
 
@@ -128,7 +113,15 @@ try {
     });
 
     const quotes = await s.call("list_quotes");
-    check("lists quotes", () => assert.equal(quotes.data.quotes[0].id, 5001));
+    check("lists quotes, newest first", () => {
+      assert.equal(quotes.data.quotes[0].id, 5001, quotes.text);
+      assert.equal(quotes.data.quotes[0].status, "open");
+    });
+    const forGrace = await s.call("list_quotes", { search: "grace" });
+    check("finds a customer's quotes, and says when it could not look through all of them", () => {
+      assert.deepEqual(forGrace.data.quotes.map((q: any) => [q.id, q.status]), [[4001, "order"]], forGrace.text);
+      assert.equal(Boolean(forGrace.data.note), version === "1.115");
+    });
     const outline = await s.call("get_form_outline", { formId: tenant.formId });
     check("admin outline shows prices per country", () => {
       const opt = outline.data.groups[1].elements[0].options[0];
@@ -162,6 +155,7 @@ try {
     const badEdit = await s.call("preview_form_edit", { formId: tenant.formId, reason: "test a wrong id", edits: [{ target: "option", id: 1, label: "x" }] });
     check("a preview of an unknown id is refused", () => assert.equal(badEdit.error, true));
 
+    tenant.admin.state.dropSaves = true;
     const applied = await s.call("apply_form_change", { confirmationToken: preview.data.confirmationToken });
     check("apply saves the whole form, with every other node intact, and backs up first", () => {
       assert.equal(applied.error, false, applied.text);
@@ -175,13 +169,13 @@ try {
       assert.equal(saved.data.groups[1].elements[0].options.length, 3);
       assert.ok(applied.data.backupId);
     });
-    // The mock does not persist saves, so read-back reports the mismatch: that is the check working.
+    // The mock was told not to keep the save, so reading back must report it.
     check("read-back reports fields that did not stick", () => assert.equal(applied.data.verified, false));
 
     const reuse = await s.call("apply_form_change", { confirmationToken: preview.data.confirmationToken });
     check("a token works once", () => assert.equal(reuse.error, true));
 
-    const backups = await s.call("list_form_backups", { formId: tenant.formId });
+    const backups = await s.call("list_backups", { formId: tenant.formId });
     check("lists the backup", () => assert.equal(backups.data.backups.length, 1));
     await s.close();
   }
@@ -191,14 +185,12 @@ try {
   {
     // As Claude Code passes it when the settings were never filled in.
     const s = await connect({ CONFIG_PANEL_HOST: "${user_config.host}", CONFIG_PANEL_USERNAME: "${user_config.username}", CONFIG_PANEL_PASSWORD: "", CONFIG_PANEL_DATA_DIR: dataDir });
-    const tools = (await s.client.listTools()).tools.map((t) => t.name);
     const r = await s.call("connection_status");
-    check("without a login only the login tool is offered, and it says how to log in", () => {
-      assert.deepEqual(tools, ["connection_status"]);
-      assert.equal(r.error, true);
-      assert.match(r.text, /not logged in/);
-      assert.match(r.text, /\/plugin.*Configure/);
-      assert.match(r.text, /Do not type the password into the chat/);
+    check("without a login it gives a link to the login page on this computer", () => {
+      assert.equal(r.error, false, r.text);
+      assert.equal(r.data.loggedIn, false);
+      assert.match(r.data.loginUrl, /^http:\/\/(127\.0\.0\.1|localhost):\d+\//);
+      assert.match(r.data.tellTheUser, /never in this chat/);
     });
     await s.close();
   }
@@ -209,7 +201,7 @@ try {
     check("a wrong password is refused with the way to fix it, without echoing the password", () => {
       assert.equal(r.error, true);
       assert.match(r.text, /refused the login/);
-      assert.match(r.text, /Configure/);
+      assert.match(r.text, /login page/);
       assert.ok(!r.text.includes(wrong));
     });
     await s.close();
@@ -231,8 +223,9 @@ try {
     }
     assert.ok(files.every((f) => f.includes(`${path.sep}backups${path.sep}`)), `unexpected files: ${files.join(", ")}`);
   });
-  console.log(`\n${passed} checks passed.`);
 } finally {
   await tenant.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 }
+}
+console.log(`\n${passed} checks passed.`);

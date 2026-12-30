@@ -338,6 +338,66 @@ async function run(version: AdminVersion) {
     const created = await done("preview_create_configurator", { name: "Shed", steps: [{ label: "Size", questions: [{ label: "Colour", type: "radio", options: [{ label: "Red" }] }] }] });
     await refused("preview_restore", { backupId: created.applied.data.backupId }, /delete it in config-panel/);
 
+    // ---- a new configurator, from nothing to its first rule ----
+    const saves = () => [...tenant.adminSaves.map((x: any) => x.data), ...admin.writes.filter((w) => /\/api\/form\/\d+$/.test(w.path)).map((w) => w.json)];
+    const questions = (f: any) => f.groups.flatMap((g: any) => g.elements);
+    const choice = (type: string) => ({ label: `Colour ${type}`, type, options: [{ label: "Red" }, { label: "Blue", isDefault: true }, { label: "Green" }] });
+    const fresh = await make("preview_create_configurator", { name: "Gate", steps: [{ label: "Look", questions: [choice("radio"), choice("select"), choice("checkbox"), { label: "Width", type: "number", min: -9, max: 9, defaultValue: -2 }] }, { label: "Again", questions: [choice("radio")] }] });
+    const gate = store.forms.at(-1)!;
+    const standard = (e: any) => e.options.filter((o: any) => (e.type === "checkbox" ? on(o.is_default) : String(o.id) === e.default_value)).map((o: any) => o.label);
+    check("a new configurator keeps its default answers", () => {
+      assert.equal(fresh.applied.data.verified, true, fresh.applied.text);
+      const [radio, select, checkbox, width, twin] = questions(gate.structure);
+      for (const e of [radio, select, checkbox, twin]) assert.deepEqual(standard(e), ["Blue"], e.label);
+      assert.equal(String(width.default_value), "-2");
+      assert.ok(radio.default_value !== twin.default_value);
+      assert.ok(saves().flatMap(questions).every((e: any) => e.type === "number" || !(Number(e.default_value) < 0)), "a temporary id was sent as a default");
+    });
+    const [paint] = questions(gate.structure);
+    const firstRule = await done("preview_create_rule", { formId: gate.id, name: "No green", order: 1, condition: { value: { type: "option_selected", optionId: paint.options[0].id } }, effects: [{ type: "hide", optionId: paint.options[2].id }] });
+    check("a rule can be added to it at once, and is its own", () => {
+      const own = store.rules.filter((r) => r.form_id === gate.id);
+      assert.deepEqual(own.map((r) => r.id), [firstRule.applied.data.ruleId]);
+      assert.equal(admin.ruleTree(own[0]).formula_effects[0].form_option_id, paint.options[2].id);
+    });
+    // Shoppers cannot open it yet, so the storefront gives neither the configurator nor its rules.
+    const premium = await s.call("preview_create_rule", { formId: gate.id, name: "Blue by the width", order: 2, condition: { value: { type: "boolean", constant: true } }, effects: [{ type: "set_price", optionId: paint.options[1].id, expression: { op: "mul", children: [{ value: { type: "value", elementId: questions(gate.structure)[3].id } }, { value: { type: "number", constant: "50" } }] } }] });
+    const width = { element: questions(gate.structure)[3].id, value: 3 };
+    const blue = await s.call("trial_change", { confirmationToken: premium.data.confirmationToken, answers: [width] });
+    const red = await s.call("trial_change", { confirmationToken: premium.data.confirmationToken, answers: [width, { element: paint.id, value: paint.options[0].id }] });
+    check("a rule is tried together with those already on a configurator shoppers cannot see", () => {
+      assert.equal(blue.error, false, blue.text);
+      assert.match(blue.data.withChange.total, /150/, blue.text);
+      const colours = (r: any) => r.data.withChange.questions[0].options.join();
+      assert.match(colours(blue), /Green/);
+      assert.doesNotMatch(colours(red), /Green/);
+      assert.match(red.data.notes.join(), /with the rules that are on/);
+    });
+    const ruleList = isNew ? new RegExp(`/forms/${gate.id}/formula-constraints$`) : new RegExp(`/${gate.id}/(formula-constraint/search|constraint-usage)$`);
+    state.failRead = ruleList;
+    const blind = await s.call("trial_change", { confirmationToken: premium.data.confirmationToken, answers: [width] });
+    state.failRead = null;
+    check("says so when the rules cannot be read, instead of waiting for them", () => assert.match(blind.data.notes?.join() ?? blind.text, /Not included.*all of its rules/));
+    await done("preview_restore", { backupId: firstRule.applied.data.backupId });
+    check("and be undone", () => assert.equal(store.rules.filter((r) => r.form_id === gate.id).length, 0));
+    await roundTrip("adds a step with a default answer", "preview_add_configurator_steps", { formId, steps: [{ label: "Paint", questions: [choice("radio")] }] }, structure, () => assert.deepEqual(standard(form.groups.at(-1).elements[0]), ["Blue"]));
+    await roundTrip("adds a question with a default answer", "preview_form_structure", { formId, reason: "ask for the colour", addQuestions: [{ groupId: second.id, after: 0, questions: [choice("select")] }] }, structure, () => assert.deepEqual(standard(form.groups.find((g: any) => g.id === second.id).elements[0]), ["Blue"]));
+    const plan = await s.call("preview_create_configurator", { name: "Fence", steps: [{ label: "Look", questions: [choice("radio"), { label: "Posts", type: "number", min: 1, max: 9, defaultValue: 4 }] }] });
+    const seen = await s.call("trial_change", { confirmationToken: plan.data.confirmationToken });
+    check("the default answer already shows when it is tried", () => assert.match(JSON.stringify(seen.data.withChange?.questions.map((q: any) => q.value) ?? seen.text), /Blue.*4/));
+    const bothMarked = [{ label: "Red", isDefault: true }, { label: "Blue", isDefault: true }];
+    await refused("preview_create_configurator", { name: "Fence", steps: [{ label: "Look", questions: [{ label: "Colour", type: "radio", options: bothMarked }] }] }, /takes one answer.*Red, Blue/);
+    await refused("preview_create_configurator", { name: "Fence", steps: [{ label: "Look", questions: [{ label: "Colour", type: "radio", defaultValue: "Red", options: [{ label: "Red" }] }] }] }, /isDefault on that option/);
+    let posts = 0;
+    state.onWrite = () => void (state.failPath = ++posts > 2 ? /POST \/dashboard\/api\/form\/\d+$/ : null);
+    const halfPlan = await s.call("preview_create_configurator", { name: "Half", steps: [{ label: "Look", questions: [choice("radio")] }] });
+    const halfMade = await s.call("apply_form_change", { confirmationToken: halfPlan.data.confirmationToken });
+    Object.assign(state, { onWrite: null, failPath: null });
+    check("says so when the configurator is saved and its default answer is not", () => {
+      assert.equal(halfMade.error, false, halfMade.text);
+      assert.deepEqual([halfMade.data.verified, halfMade.data.defaultsNotSet], [false, ["Colour radio"]]);
+    });
+
     // ---- the backups themselves ----
     const all = await s.call("list_backups", { limit: 200 });
     check("lists every backup, newest first, and those of one configurator", () => {

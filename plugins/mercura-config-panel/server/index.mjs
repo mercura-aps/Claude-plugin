@@ -91,6 +91,9 @@ function toPostableElement(raw, groupId) {
     form_group_id: groupId ?? (explicitGroup && explicitGroup > 0 ? explicitGroup : null)
   };
 }
+/** Questions that take one answer: their default is an option's id, in `default_value`. */
+const isOneAnswer = (e) => e.type === "radio" || e.type === "select";
+const inOrder = (list) => [...list].sort((a, b) => Number(a.order) - Number(b.order));
 function toPostableOption(raw) {
   const option = asRecord(raw);
   const documentationIds = Array.isArray(option.documentation_ids) ? toIds(option.documentation_ids) : toIds(option.documentations);
@@ -356,14 +359,22 @@ var AdminService = class {
       const numeric = e.type === "number" || e.type === "range";
       if (numeric && (e.min == null || e.max == null)) throw new Error(`Question "${e.label}" is a ${e.type}; give it min and max.`);
       if (["radio", "select", "checkbox"].includes(e.type) && !(e.options ?? []).length) throw new Error(`Question "${e.label}" is a ${e.type} but has no options.`);
+      // A checkbox keeps its defaults on its options; a question with one answer keeps the id of its default option. That id is a
+      // temporary one here: saveStructure sets the real one.
+      const oneAnswer = isOneAnswer(e);
+      const options = (e.options ?? []).map(option);
+      const defaults = options.filter((o) => o.is_default);
+      if (oneAnswer && e.defaultValue != null) throw new Error(`Question "${e.label}" is a ${e.type}: mark its default with isDefault on that option.`);
+      if (oneAnswer && defaults.length > 1) throw new Error(`Question "${e.label}" takes one answer, but ${defaults.length} options are marked as default: ${defaults.map((o) => o.label).join(", ")}.`);
+      if (oneAnswer) for (const o of options) o.is_default = false;
       return {
         id: nid(), label: e.label, type: e.type, state: e.required ? "required" : "open", active: true, order: i,
         placeholder: e.placeholder ?? null, image: null, model_3d: null,
         min: e.min ?? null, max: e.max ?? null, step: numeric ? String(e.step ?? 1) : null,
-        format: null, default_value: e.defaultValue ?? null, sub_text: e.helpText ?? null, translation: null,
+        format: null, default_value: oneAnswer ? (defaults[0] ? String(defaults[0].id) : null) : e.defaultValue == null ? null : String(e.defaultValue), sub_text: e.helpText ?? null, translation: null,
         price_type: ["radio", "select", "checkbox"].includes(e.type) ? "addition" : "none",
         dynamic_product_operator: null, multiplier: null, extra_fields: null, product_property_id: null,
-        options: (e.options ?? []).map(option)
+        options
       };
     };
     const groups = spec.map((g, i) => ({
@@ -420,8 +431,9 @@ var AdminService = class {
           if (created.status >= 400) throw new ApiError(describeFailure("POST", "/dashboard/form", created.status, created.data), created.status, created.data);
           formId = await this.#newFormId(name, created);
         }
+        let defaultsNotSet;
         try {
-          await this.saveStructure(formId, data);
+          defaultsNotSet = await this.saveStructure(formId, data);
         } catch (error) {
           throw new Error(`The configurator "${name}" was created with id ${formId}, but saving its steps failed: ${error.message}. It is empty now; fix the structure and use preview_add_configurator_steps on form ${formId} instead of creating it again.`);
         }
@@ -430,7 +442,8 @@ var AdminService = class {
         const gotQs = (after.groups ?? []).reduce((n, g) => n + (g.elements ?? []).length, 0);
         return {
           created: true, formId, name,
-          verified: gotGroups === data.groups.length && gotQs === qs,
+          verified: gotGroups === data.groups.length && gotQs === qs && !defaultsNotSet.length,
+          ...(defaultsNotSet.length ? { defaultsNotSet } : {}),
           found: { steps: gotGroups, questions: gotQs },
           editIn: `${this.sessions.config.origin}/dashboard/form-builder/${formId}`,
           note: "No header image is set yet; the storefront shows a blank hero until one is added in the form-builder."
@@ -456,9 +469,9 @@ var AdminService = class {
         const again = await this.adminForm(formId);
         if (fingerprint(again) !== fp) throw new Error("The configurator changed since the preview. Nothing was saved. Preview again.");
         const backupId = this.writeFormBackup(formId, again, `Before: ${summary.join("; ")}`);
-        await this.saveStructure(formId, data);
+        const defaultsNotSet = await this.saveStructure(formId, data);
         const after = await this.adminForm(formId);
-        return { saved: true, verified: (after.groups ?? []).length === data.groups.length, backupId, undo: UNDO };
+        return { saved: true, verified: (after.groups ?? []).length === data.groups.length && !defaultsNotSet.length, ...(defaultsNotSet.length ? { defaultsNotSet } : {}), backupId, undo: UNDO };
       }
     });
     return { formId, changes: summary, confirmationToken: pending.token, next: "Show this to the user. Only after they confirm, call apply_form_change with the token." };
@@ -1290,8 +1303,41 @@ var AdminService = class {
       undo: UNDO
     };
   }
-  /** Saves the steps, questions and options. As numbers: config-panel takes `active: false` for "not given", which fails the save of a step or option and leaves a question visible. */
+  /** Saves the steps, questions and options. As numbers: config-panel takes `active: false` for "not given", which fails the save of a step or option and leaves a question visible.
+   *  A new option gets its id from the save, so a new question's default option is set in a second save. Returns the questions where that did not work: the first save stands. */
   async saveStructure(formId, data) {
+    const open = [];
+    const known = new Set([...data.groups.flatMap((g) => g.elements), ...data.elements].map((e) => e.id).filter((id) => id > 0));
+    const ready = (e, step) => {
+      const at = isOneAnswer(e) ? e.options.findIndex((o) => !(o.id > 0) && String(o.id) === String(e.default_value)) : -1;
+      if (at < 0) return e;
+      open.push({ step, question: e, at });
+      return { ...e, default_value: null };
+    };
+    const first = { ...data, groups: data.groups.map((g) => ({ ...g, elements: g.elements.map((e) => ready(e, g.label)) })), elements: data.elements.map((e) => ready(e, null)) };
+    await this.#postStructure(formId, first);
+    if (!open.length) return [];
+    try {
+      const saved = toPostableForm(await this.adminForm(formId));
+      const places = [...saved.groups.flatMap((g) => g.elements.map((e) => ({ step: g.label, e }))), ...saved.elements.map((e) => ({ step: null, e }))];
+      const looks = (step, e) => JSON.stringify([step, e.label, e.type, inOrder(e.options).map((o) => o.label)]);
+      const missed = [];
+      for (const { step, question, at } of open) {
+        const found = places.findIndex((p) => (question.id > 0 ? p.e.id === question.id : !known.has(p.e.id) && looks(p.step, p.e) === looks(step, question)));
+        if (found < 0) {
+          missed.push(question.label);
+          continue;
+        }
+        const [{ e }] = places.splice(found, 1);
+        e.default_value = String(inOrder(e.options)[inOrder(question.options).indexOf(question.options[at])].id);
+      }
+      if (missed.length < open.length) await this.#postStructure(formId, saved);
+      return missed;
+    } catch {
+      return open.map((o) => o.question.label);
+    }
+  }
+  async #postStructure(formId, data) {
     const shown = (n) => ({ ...n, active: n.active === false || Number(n.active) === 0 ? 0 : 1 });
     const question = (e) => ({ ...shown(e), options: e.options.map(shown) });
     const body = { ...data, groups: data.groups.map((g) => ({ ...shown(g), elements: g.elements.map(question) })), elements: data.elements.map(question) };
@@ -3555,7 +3601,7 @@ function registerTools(server, { sessions, quote, admin, loginPage }) {
   const optionSpec = z.object({
     label: z.string().min(1),
     helpText: z.string().optional(),
-    isDefault: z.boolean().optional(),
+    isDefault: z.boolean().optional().describe("Selected from the start; one per radio or select, any number for a checkbox"),
     prices: z.record(z.string(), z.number()).optional().describe("Country slug/name/id -> price incl. VAT. Omitted: 0 in every country."),
     productIds: z.array(z.number().int()).optional().describe("Catalogue product ids this option adds"),
     quantity: z.object({ min: z.number().int().min(0), max: z.number().int().min(1) }).optional().describe("Let the shopper pick a quantity")

@@ -109,7 +109,9 @@ export class Builders {
       for (const e of made) {
         renew(e);
         e.form_group_id = g.id;
+        const standard = e.options.find((o) => String(o.id) === String(e.default_value) && e.type !== "checkbox");
         e.options.forEach(renew);
+        if (standard) e.default_value = String(standard.id);
       }
       place(g.elements, made, after, "Question");
       for (const e of made) summary.push(`Add question "${e.label}" (${e.type}${e.state === "required" ? ", required" : ""}${e.options.length ? `: ${e.options.map((o) => o.label).join(", ")}` : ""}) to step "${g.label}"`);
@@ -217,11 +219,11 @@ export class Builders {
       const again = await admin.adminForm(formId);
       if (fingerprint(again) !== fp) throw new Error("The configurator changed since the preview. Nothing was saved. Preview again.");
       const backupId = admin.writeFormBackup(formId, again, `Before: ${reason}`);
-      await admin.saveStructure(formId, data);
+      const defaultsNotSet = await admin.saveStructure(formId, data);
       const after = toPostableForm(await admin.adminForm(formId));
       const all = after.groups.flatMap((g) => g.elements).concat(after.elements);
       const added = [...all.filter((e) => !known.has(`e${e.id}`)).map((e) => ({ question: e.label, id: e.id, options: e.options.map((o) => ({ label: o.label, id: o.id })) })), ...all.filter((e) => known.has(`e${e.id}`)).flatMap((e) => e.options.filter((o) => !known.has(`o${o.id}`)).map((o) => ({ option: o.label, id: o.id, of: e.label })))];
-      return { saved: true, verified: shape(after) === wanted, ...(added.length ? { added } : {}), backupId, undo: "To undo, call preview_restore with this backupId." };
+      return { saved: true, verified: shape(after) === wanted && !defaultsNotSet.length, ...(defaultsNotSet.length ? { defaultsNotSet } : {}), ...(added.length ? { added } : {}), backupId, undo: "To undo, call preview_restore with this backupId." };
     }, { formId, kind: "structure", ownBackup: true, trial: { formId, structure: data } });
   }
 

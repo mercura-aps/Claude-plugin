@@ -38,6 +38,11 @@ const RESOURCES: Record<string, { entity: string; required: string[]; fields: st
 const ENTITIES = Object.fromEntries(Object.entries(RESOURCES).map(([resource, r]) => [r.entity, resource]));
 
 const attributeIds = [901, 902, 903];
+/** What config-panel gives for a configurator that was just made: every column, empty where nothing was sent. */
+const FORM_COLUMNS: Rec = {
+  description: null, translation: null, layout_type: "default", price_calculation_strategy: "Standard", url: null, extra_fields: null, form_category_id: null, thumbnail: null,
+  created_by: 7, created_at: "2026-12-01T10:00:00.000000Z", updated_at: "2026-12-01T10:00:00.000000Z", deleted_at: null, images: [], formCategories: [], documentations: [],
+};
 const price = (country_id: number, p: number, vat_id: number | null) => ({ country_id, price: p, vat_id });
 
 export function mockAdmin(version: AdminVersion, formId: number) {
@@ -71,9 +76,9 @@ export function mockAdmin(version: AdminVersion, formId: number) {
   const writes: Array<{ method: string; path: string; json: Rec }> = [];
   const lost: string[] = [];
   let next = 5000;
-  /** failSku: makes the next product save of this SKU fail. failPath: the same for a write to this address. dropSaves: a configurator's
+  /** failSku: makes the next product save of this SKU fail. failPath: the same for a write to this address, failRead: for a read. dropSaves: a configurator's
    *  save is answered but not kept. onWrite: called before any write. */
-  const state = { failSku: null as string | null, dropSaves: false, failPath: null as RegExp | null, onWrite: null as (() => void) | null };
+  const state = { failSku: null as string | null, dropSaves: false, failPath: null as RegExp | null, failRead: null as RegExp | null, onWrite: null as (() => void) | null };
 
   const OWNERS = ["formula_constraint_id", "formula_effect_id", "formula_saved_expression_id"];
   const tree = (e: Rec): Rec => ({ ...e, formula_value: e.formula_value ?? null, children: parts.expressions.filter((x) => x.parent_id === e.id).sort((a, b) => a.order - b.order).map(tree) });
@@ -221,11 +226,12 @@ export function mockAdmin(version: AdminVersion, formId: number) {
     const json = r.body ? JSON.parse(r.body) : {};
     const rules = /^forms\/(\d+)\/formula-constraints$/.exec(p);
     if (rules) {
-      if (Number(rules[1]) !== formId) return { status: 404, data: { message: "No query results for model [Form]." } };
-      if (r.method === "GET") return page(store.rules, r.query);
+      const owner = Number(rules[1]);
+      if (owner !== formId && !store.forms.some((x) => x.id === owner)) return { status: 404, data: { message: "No query results for model [Form]." } };
+      if (r.method === "GET") return page(store.rules.filter((x) => x.form_id === owner), r.query);
       writes.push({ method: r.method, path: r.path, json });
       if (!json.name || !Number.isInteger(json.order)) return refuse("The order field is required.");
-      const row = { id: next++, form_id: formId, ...json };
+      const row = { id: next++, form_id: owner, ...json };
       store.rules.push(row);
       return ok({ data: row }, 201);
     }
@@ -269,16 +275,20 @@ export function mockAdmin(version: AdminVersion, formId: number) {
       writes.push({ method: r.method, path: r.path, json: JSON.parse(field(r.body, "json_file") ?? "{}") });
       return ok({ message: "Queued" });
     }
-    if (p === `form/${formId}/formula-constraint/search`) {
-      return ok({ recordsFiltered: store.rules.length, data: store.rules.map((x) => [`<a href="/dashboard/form/${formId}/formula-constraint/${x.id}/edit">x</a>`]) });
+    const search = /^form\/(\d+)\/formula-constraint\/search$/.exec(p);
+    if (search) {
+      const own = store.rules.filter((x) => x.form_id === Number(search[1]));
+      return ok({ recordsFiltered: own.length, data: own.map((x) => [`<a href="/dashboard/form/${x.form_id}/formula-constraint/${x.id}/edit">x</a>`]) });
     }
     const fields = () => Object.fromEntries([...r.body.matchAll(/name="([^"]+)"\r\n\r\n([\s\S]*?)\r\n--/g)].map((m) => [m[1], m[2]]));
-    if (p === `form/${formId}/formula-constraint` && r.method === "POST") {
+    const adds = /^form\/(\d+)\/formula-constraint$/.exec(p);
+    if (adds && r.method === "POST") {
+      const owner = Number(adds[1]);
       const id = next++;
       const f = fields();
       writes.push({ method: r.method, path: r.path, json: f });
-      store.rules.push({ id, form_id: formId, name: f.name, description: f.description, order: Number(f.order), active: f.active === "1" });
-      return { status: 302, data: "", headers: { location: `/dashboard/form/${formId}/formula-constraint-builder/${id}` } };
+      store.rules.push({ id, form_id: owner, name: f.name, description: f.description, order: Number(f.order), active: f.active === "1" });
+      return { status: 302, data: "", headers: { location: `/dashboard/form/${owner}/formula-constraint-builder/${id}` } };
     }
     if (p === "product-property-attribute/inline/create" && r.method === "POST") {
       writes.push({ method: r.method, path: r.path, json: fields() });
@@ -310,6 +320,7 @@ export function mockAdmin(version: AdminVersion, formId: number) {
   /** Addresses both versions have. */
   function both(r: AdminRequest): Reply | null {
     const p = r.path;
+    if (store.forms.some((x) => p === `/dashboard/form-builder/${x.id}/constraint-usage`)) return ok({ groups: {}, elements: {}, options: {} });
     if (p === `/dashboard/form-builder/${formId}/constraint-usage`) {
       const ids = used();
       const by = (set: Set<number>) => Object.fromEntries([...set].map((id) => [id, { constraints: [300], saved_expressions: [] }]));
@@ -354,13 +365,21 @@ export function mockAdmin(version: AdminVersion, formId: number) {
     const made = /^\/dashboard\/api\/form\/(\d+)$/.exec(p);
     const form = made && store.forms.find((x) => x.id === Number(made[1]));
     if (form) {
-      if (r.method === "POST") form.structure = JSON.parse(r.body).data;
-      return ok(r.method === "POST" ? { message: "Saved" } : { form, groups: form.structure?.groups ?? [], elements: [] });
+      if (r.method === "POST") {
+        const data = JSON.parse(r.body).data;
+        const elements = [...data.groups.flatMap((g: Rec) => g.elements), ...data.elements];
+        writes.push({ method: r.method, path: p, json: structuredClone(data) });
+        for (const n of [...data.groups, ...elements, ...elements.flatMap((e: Rec) => e.options)]) if (!(n.id > 0)) n.id = next++;
+        for (const g of data.groups) for (const e of g.elements) e.form_group_id = g.id;
+        form.structure = data;
+      }
+      return ok(r.method === "POST" ? { message: "Saved" } : { form: { ...FORM_COLUMNS, ...form, structure: undefined }, groups: form.structure?.groups ?? [], elements: [] });
     }
     return null;
   }
 
   const handle = (r: AdminRequest): Reply => {
+    if (state.failRead?.test(r.path)) return { status: 500, data: { message: "Server Error" } };
     if (r.method !== "GET" && !r.path.endsWith("/search")) {
       state.onWrite?.();
       if (state.failPath?.test(`${r.method} ${r.path}`)) return refuse("The mock was told to refuse this.");

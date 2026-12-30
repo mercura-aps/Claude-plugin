@@ -1,6 +1,6 @@
 ---
 name: build-configurator
-description: For config-panel admins, build and change Mercura configurators and everything around them - configurators, steps, settings, rules, saved expressions, bill of materials, quote document templates, products, properties, VAT, discount groups, categories, media, users and storefront appearance. Use when an admin asks to build, create, set up or copy a configurator ("build a configurator like this website"), add a rule ("hide X when Y"), add products or prices, or set up VAT or dealer discounts.
+description: For config-panel admins, build and change Mercura configurators and everything around them - configurators, steps, settings, rules, saved expressions, bill of materials, quote document templates, products, properties, VAT, discount groups, categories, media, users and storefront appearance. Use when an admin asks to build, create, set up or copy a configurator ("build a configurator like this website"), add a rule ("hide X when Y"), add products or prices, or set up VAT or dealer discounts. When a user only says what they sell and wants a first configurator for it, use guided-build.
 ---
 
 # Build configurators and the catalogue

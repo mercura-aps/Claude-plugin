@@ -16,7 +16,8 @@ plugins/mercura-config-panel/              the plugin, as submitted to the Claud
   .claude-plugin/plugin.json               manifest: name, version and the MCP server
   commands/                                /mercura-config-panel:login and :help
   skills/                                  configure-and-quote, quotes-and-catalogue, edit-configurator,
-                                           build-configurator, customer-dashboard, integrations-and-frontend, set-up
+                                           guided-build, build-configurator, customer-dashboard,
+                                           integrations-and-frontend, set-up
   server/index.mjs                         the plugin's own code, readable; edited here since 0.2.1
   server/admin-api.mjs                     config-panel's JSON admin API (1.116.0 and newer), used by index.mjs
   server/builders.mjs                      changes in the form builder, rule builder and BoM builder

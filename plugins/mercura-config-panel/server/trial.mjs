@@ -89,7 +89,7 @@ function trialRule(rule, ctx) {
 }
 function trialView(view) {
   const els = new Map();
-  for (const s of view.sections ?? []) for (const e of s.elements ?? []) els.set(e.id, { ...e, group: s.label, groupHidden: s.hidden });
+  for (const s of view.sections ?? []) for (const e of s.elements ?? []) els.set(e.id, { ...e, group: s.label, hidden: Boolean(e.hidden || s.hidden) });
   return els;
 }
 function trialDiff(live, trial) {

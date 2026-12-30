@@ -2619,6 +2619,7 @@ var QuoteEngine = class {
       sections.push({
         id: g.id,
         label: g.label,
+        ...!isShown(g.active) ? { hidden: true } : {},
         ...g.is_repeatable ? { repeatable: true, note: "Repeatable group: lines are not editable through this plugin yet." } : {},
         elements: (g.elements ?? []).filter((e) => options.includeHidden || isShown(e.active)).map(describeElement)
       });

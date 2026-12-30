@@ -378,6 +378,12 @@ async function run(version: AdminVersion) {
     const blind = await s.call("trial_change", { confirmationToken: premium.data.confirmationToken, answers: [width] });
     state.failRead = null;
     check("says so when the rules cannot be read, instead of waiting for them", () => assert.match(blind.data.notes?.join() ?? blind.text, /Not included.*all of its rules/));
+    const stepOff = await s.call("preview_form_edit", { formId: gate.id, reason: "not now", edits: [{ target: "group", id: gate.structure.groups[1].id, active: false }] });
+    const without = await s.call("trial_change", { confirmationToken: stepOff.data.confirmationToken });
+    check("a trial shows that a step is hidden, with its questions", () => {
+      assert.match(without.data.differences?.join() ?? without.text, /"Colour radio" \(\d+\) is now hidden/);
+      assert.equal(without.data.withChange.questions.filter((q: any) => q.label === "Colour radio").length, 1);
+    });
     await done("preview_restore", { backupId: firstRule.applied.data.backupId });
     check("and be undone", () => assert.equal(store.rules.filter((r) => r.form_id === gate.id).length, 0));
     await roundTrip("adds a step with a default answer", "preview_add_configurator_steps", { formId, steps: [{ label: "Paint", questions: [choice("radio")] }] }, structure, () => assert.deepEqual(standard(form.groups.at(-1).elements[0]), ["Blue"]));

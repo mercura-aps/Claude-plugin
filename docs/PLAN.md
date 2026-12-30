@@ -1,5 +1,7 @@
 # config-panel Claude plugin: design and plan
 
+> This is the plan of November 2026, for 0.1.1. The shipped server has moved on since (see the [README](../README.md)); 1.5.0 moved it to the JSON admin API of config-panel 1.116.0, added the form builder, rule builder, BoM builder and document templates, backs up every change on the user's computer, and is sent to customers as a zip (`npm run release`).
+
 ## Goal
 
 A Claude plugin Mercura's customers install to talk to their own config-panel Tenant: configure and quote; look up quotes and catalogue; admins edit configurators.

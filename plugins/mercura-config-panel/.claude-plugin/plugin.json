@@ -1,8 +1,8 @@
 {
   "name": "mercura-config-panel",
   "displayName": "Mercura config-panel",
-  "version": "1.4.5",
-  "description": "Work with your Mercura configurators from Claude: configure products, see live prices, create quotes, look up quotes and products, build a customer dashboard, and (for admins) build configurators, rules, bills of materials, quote documents, catalogue, pricing, categories, media, users and appearance safely, with a trial mode that runs changes in the storefront's own form engine before they are saved.",
+  "version": "1.5.1",
+  "description": "Work with your Mercura configurators from Claude: configure products, see live prices, create quotes, look up quotes and products, build a customer dashboard, and (for admins) work in the form builder, rule builder, BoM builder and document templates, and change catalogue, pricing, categories, media, users and appearance. Changes are previewed, need your confirmation and are backed up on your computer first, and configurator and rule changes can be tried before they are saved.",
   "author": {
     "name": "Mercura",
     "url": "https://mercura.io"

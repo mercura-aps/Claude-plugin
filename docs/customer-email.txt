@@ -1,0 +1,20 @@
+Subject: Mercura for Claude
+
+Hi,
+
+You can now work with your config-panel from Claude: configure products and see live prices, make quotes, find quotes and products, and change your configurators, rules, parts lists and quote templates.
+
+Attached:
+- {{zip}}: the plugin. Do not unpack it.
+- Set up Mercura in Claude.html: how to install it, step by step. Open it in your browser.
+
+Setting it up takes four steps: install Node.js, upload the zip in the Claude desktop app, start a task in Cowork, and log in with your normal config-panel login.
+
+Your config-panel address: {{address}}
+
+If you want it for everyone in your company, the owner of your Claude account can add it once for all. The guide shows how.
+
+If anything does not work, write to support@mercura.io or use https://helpdesk.mercura.io.
+
+Kind regards,
+Mercura

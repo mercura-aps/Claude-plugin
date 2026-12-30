@@ -19,6 +19,11 @@ const date = new Date().toISOString().slice(0, 10);
 const VENDORED = /^(@mercura-aps\/frontend-form-sdk|@modelcontextprotocol\/sdk\/.*|zod|fake-indexeddb\/auto)$/;
 const CJS_SHIM = `import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);`;
 
+// The shipped index.mjs has been edited by hand since 0.2.1, and src/ is still 0.1.1: a build would throw that work away.
+if (!process.argv.includes("--replace-shipped-server")) {
+  console.error("Not built: src/ is older than the shipped server/index.mjs and would replace it. See README.md.");
+  process.exit(1);
+}
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 

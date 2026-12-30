@@ -10,7 +10,8 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node build.mjs && node --experimental-strip-types test/smoke.ts",
+    "test": "node --experimental-strip-types test/guide.ts && node --experimental-strip-types test/admin-api.ts && node --experimental-strip-types test/changes.ts && node --experimental-strip-types test/smoke.ts",
+    "release": "node scripts/release.mjs",
     "mock": "node --experimental-strip-types test/mock-tenant.ts"
   },
   "dependencies": {

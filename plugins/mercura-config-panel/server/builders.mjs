@@ -65,6 +65,15 @@ const shape = (data) => {
   return JSON.stringify([[...data.groups].sort(byOrder).map((g) => [g.label, isTrue(g.is_repeatable), [...g.elements].sort(byOrder).map(el)]), [...data.elements].sort(byOrder).map(el)]);
 };
 
+/** Warns when a text changes and its translations stay: shoppers in those languages keep seeing the old one. `changed`: field → new text. */
+export function keptTranslations(name, translation, changed, given = {}) {
+  const kept = Object.entries(translation ?? {}).filter(([key, text]) => {
+    const [, field] = /^[a-z]{2}_(.+)$/i.exec(key) ?? [];
+    return text && changed[field] !== undefined && text !== changed[field] && given?.[key] === undefined;
+  });
+  return kept.length ? [`${name} also has translations, which stay as they are: ${kept.map(([k, v]) => `${k} "${v}"`).join(", ")}. Shoppers in those languages keep seeing them. Ask the user whether to change them too, and offer the new texts.`] : [];
+}
+
 export class Builders {
   #kit;
   /** `kit`: what the AdminService shares: admin, pending, needWrite, buildStructure, expression, createExpression, toPostableForm, fingerprint, resId, describeExpr. */
@@ -208,7 +217,7 @@ export class Builders {
       const again = await admin.adminForm(formId);
       if (fingerprint(again) !== fp) throw new Error("The configurator changed since the preview. Nothing was saved. Preview again.");
       const backupId = admin.writeFormBackup(formId, again, `Before: ${reason}`);
-      await admin.sessions.json("POST", `/dashboard/api/form/${formId}`, { json: { id: formId, data } });
+      await admin.saveStructure(formId, data);
       const after = toPostableForm(await admin.adminForm(formId));
       const all = after.groups.flatMap((g) => g.elements).concat(after.elements);
       const added = [...all.filter((e) => !known.has(`e${e.id}`)).map((e) => ({ question: e.label, id: e.id, options: e.options.map((o) => ({ label: o.label, id: o.id })) })), ...all.filter((e) => known.has(`e${e.id}`)).flatMap((e) => e.options.filter((o) => !known.has(`o${o.id}`)).map((o) => ({ option: o.label, id: o.id, of: e.label })))];
@@ -472,6 +481,7 @@ export class Builders {
       // config-panel checks "multiply by quantity" against the field sent with it.
       if (what === "column" && json.multiply_by_quantity) Object.assign(json, { field: json.field ?? cur.field, product_property_id: json.product_property_id ?? cur.propertyId ?? null });
       summary.push(`Change ${words[what]} "${name}": ${Object.keys(c).filter((k) => !["op", "what", "id", "parentId"].includes(k)).map((k) => `${k} ${JSON.stringify(c[k])}`).join(", ")}`);
+      warnings.push(...keptTranslations(`The ${words[what]} "${name}"`, cur.translation, { label: json.label ?? undefined, content: json.content ?? undefined }, c.translation));
       steps.push(["PUT", what, home, c.id, json]);
     }
     for (const id of edit.removeTableIds ?? []) {

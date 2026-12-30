@@ -95,6 +95,32 @@ async function run(version: AdminVersion) {
 
     // ---- form builder ----
     await roundTrip("edits labels and prices", "preview_form_edit", { formId, reason: "a new name", edits: [{ target: "option", id: radio.options[0].id, label: "Essential+", price: { countryId: 41, amount: 259 } }] }, structure);
+    for (const [target, id, what] of [["group", second.id, "a step"], ["element", radio.id, "a question"], ["option", radio.options[1].id, "an option"]] as const) {
+      const isOn = () => on([...form.groups, ...form.groups.flatMap((g: any) => g.elements), ...form.groups.flatMap((g: any) => g.elements).flatMap((e: any) => e.options)].find((n: any) => n.id === id && (target === "group" ? n.elements : target === "element" ? n.options : !n.options && !n.elements)).active);
+      await roundTrip(`hides ${what}`, "preview_form_edit", { formId, reason: "not sold now", edits: [{ target, id, active: false }] }, structure, () => assert.equal(isOn(), false));
+      assert.equal(isOn(), true);
+    }
+    // An option with a product: the storefront goes by the product's active, not by the option's.
+    const boxed = radio.options[1];
+    const linked = await done("preview_form_structure", { formId, reason: "sell the product", change: [{ target: "option", id: boxed.id, productIds: [1003] }] });
+    await refused("preview_form_edit", { formId, reason: "not sold now", edits: [{ target: "option", id: boxed.id, active: false }] }, /linked to a product.*with a rule instead/);
+    await done("preview_restore", { backupId: linked.applied.data.backupId });
+
+    // Translations stay when the text changes, and the preview says so.
+    const danish = await done("preview_form_edit", { formId, reason: "in Danish", edits: [{ target: "option", id: boxed.id, translation: { da_label: "Gammelt navn" } }] });
+    const warned = async (tool: string, args: Record<string, unknown>) => (await s.call(tool, args)).data.warnings.join(" ");
+    const renamed = await warned("preview_form_edit", { formId, reason: "a new name", edits: [{ target: "option", id: boxed.id, label: "New name" }] });
+    const both = await warned("preview_form_edit", { formId, reason: "a new name", edits: [{ target: "option", id: boxed.id, label: "New name", translation: { da_label: "Nyt navn" } }] });
+    const other = await warned("preview_form_edit", { formId, reason: "a new help text", edits: [{ target: "option", id: boxed.id, helpText: "More" }] });
+    form.form.translation = { da_name: "Gammelt skur" };
+    const settings = await warned("preview_form_settings", { formId, name: "New shed" });
+    form.form.translation = null;
+    check("says which translations stay behind when something is renamed", () => {
+      assert.match(renamed, /da_label "Gammelt navn"/);
+      assert.match(settings, /da_name "Gammelt skur"/);
+      assert.doesNotMatch(both + other, /Gammelt/);
+    });
+    await done("preview_restore", { backupId: danish.applied.data.backupId });
     await roundTrip("adds a step", "preview_add_configurator_steps", { formId, steps: [{ label: "Delivery", questions: [{ label: "When", type: "text" }] }] }, structure);
     await roundTrip("adds a question first in a step", "preview_form_structure", { formId, reason: "ask for the wood", addQuestions: [{ groupId: size.id, after: 0, questions: [{ label: "Wood", type: "radio", required: true, options: [{ label: "Oak", prices: { dk: 100 } }, { label: "Pine" }] }] }] }, structure, (r) => {
       assert.equal(form.groups[0].elements[0].label, "Wood");
@@ -128,6 +154,14 @@ async function run(version: AdminVersion) {
     await roundTrip("writes a rule", "preview_create_rule", { formId, name: "Big order", order: 50, condition: two("gt", "3000"), effects: [{ type: "hide", optionId: radio.options[0].id }] }, rules);
     const made = await done("preview_create_rule", { formId, name: "Big order", description: "Free delivery", order: 50, condition: two("gt", "3000"), effects: [{ type: "hide", optionId: radio.options[0].id }, { type: "message", elementId: radio.id, expression: { value: { type: "string", constant: "Free" } } }] });
     const ruleId = made.applied.data.ruleId;
+    // The way the plugin points to for an option with a product: a rule does hide it.
+    const shown = tenant.publicForm.groups.flatMap((g: any) => g.elements).flatMap((e: any) => e.options ?? []).find((o: any) => o.id === radio.options[1].id);
+    const plain = { ...shown };
+    const hideIt = await s.call("preview_create_rule", { formId, name: "Not sold now", order: 60, condition: { value: { type: "boolean", constant: true } }, effects: [{ type: "hide", optionId: shown.id }] });
+    shown.products = [{ id: 1003, active: true, name: "Boxed", description: null, sku: "P-3", image: null, model_3d: null, min_quantity: 1, max_quantity: 1, price: 10, base_price: 8, cost_price: null, allow_dynamic_pricing: false, vat: 2, productProperties: {}, documentations: [] }];
+    const tried = await s.call("trial_change", { confirmationToken: hideIt.data.confirmationToken });
+    check("a rule hides an option that is linked to a product", () => assert.match(tried.data.differences.join(), /"Boxed".*is now hidden/));
+    Object.assign(shown, plain);
     const theRule = () => admin.ruleTree(store.rules.find((r) => r.id === ruleId)!);
     const [hide, message] = theRule().formula_effects;
     const trial = async (tool: string, args: Record<string, unknown>) => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Mercura config-panel Claude plugin 1.5.0 (2026-12-29). The plugin's own code, edited in this file and the .mjs files next to it (server/src/ in the
+// Mercura config-panel Claude plugin 1.5.1 (2026-12-30). The plugin's own code, edited in this file and the .mjs files next to it (server/src/ in the
 // repository is the older 0.1.1). Third-party code is in vendor.min.mjs.
 
 // src/index.ts
@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { AdminApi, errorText as backpackErrorText, isWebPage, listProducts, listQuotes, planProducts, planProductsBackTo, QUOTE_STATUSES, saveProducts } from "./admin-api.mjs";
 import { Backups, previewRestore } from "./backups.mjs";
-import { Builders, cleanTree, describeTree } from "./builders.mjs";
+import { Builders, cleanTree, describeTree, keptTranslations } from "./builders.mjs";
 import { runTrial } from "./trial.mjs";
 import { CONTACT, GROUPS, renderCustomerDashboard, suggestions, whatCanIDo } from "./dashboard.mjs";
 
@@ -421,7 +421,7 @@ var AdminService = class {
           formId = await this.#newFormId(name, created);
         }
         try {
-          await this.sessions.json("POST", `/dashboard/api/form/${formId}`, { json: { id: formId, data } });
+          await this.saveStructure(formId, data);
         } catch (error) {
           throw new Error(`The configurator "${name}" was created with id ${formId}, but saving its steps failed: ${error.message}. It is empty now; fix the structure and use preview_add_configurator_steps on form ${formId} instead of creating it again.`);
         }
@@ -456,7 +456,7 @@ var AdminService = class {
         const again = await this.adminForm(formId);
         if (fingerprint(again) !== fp) throw new Error("The configurator changed since the preview. Nothing was saved. Preview again.");
         const backupId = this.writeFormBackup(formId, again, `Before: ${summary.join("; ")}`);
-        await this.sessions.json("POST", `/dashboard/api/form/${formId}`, { json: { id: formId, data } });
+        await this.saveStructure(formId, data);
         const after = await this.adminForm(formId);
         return { saved: true, verified: (after.groups ?? []).length === data.groups.length, backupId, undo: UNDO };
       }
@@ -537,7 +537,7 @@ var AdminService = class {
     }
     if (!summary.length) throw new Error("Nothing to change: the settings are already like that.");
     const fp = fingerprint(before);
-    return this.#pendingResult([`Form ${formId} "${before.name}": ` + summary.join("; ")], after.active === false && before.active ? ["An inactive configurator cannot be opened in the storefront."] : [], async () => {
+    return this.#pendingResult([`Form ${formId} "${before.name}": ` + summary.join("; ")], [...after.active === false && before.active ? ["An inactive configurator cannot be opened in the storefront."] : [], ...exact ? [] : keptTranslations(`"${before.name}"`, before.translation, { name: edit.name, description: edit.description }, edit.translation)], async () => {
       if (fingerprint(await this.#settings(formId)) !== fp) throw new Error("The configurator changed since the preview. Nothing was saved. Preview again.");
       const { categoryIds, imageIds, documentationIds, ...rest } = after;
       await this.sessions.json("PUT", `/dashboard/forms/${formId}`, { json: { ...rest, formCategories: categoryIds, images: imageIds, documentation_ids: documentationIds } });
@@ -982,7 +982,7 @@ var AdminService = class {
     if (after && !after.name) throw new Error("Give a name.");
     const words = { category: "category", super: "super category", master: "master category" }[level];
     const summary = [op === "create" ? `New ${words} "${after.name}"` : op === "update" ? await this.#changes("category", { id: a.id, level }, a) : `Delete ${words} ${a.id} "${detail.name}"`];
-    return this.#pendingResult(summary, [], async () => {
+    return this.#pendingResult(summary, op === "update" && !a.exact ? keptTranslations(`"${detail.name}"`, detail.translation, { name: a.name, description: a.description }, a.translation) : [], async () => {
       if (op === "remove") { await this.#store("remove", resource, null, slug, a.id); return { deleted: true }; }
       if (await this.api.serves(resource)) {
         const all = { name: after.name, description: after.description || null, active: after.active, order: after.order, translation: after.translation, media_upload_image_id: after.image, ...(parentField ? { [parentField]: after.parentId } : {}) };
@@ -1268,7 +1268,7 @@ var AdminService = class {
       throw new Error("The configurator changed since the preview (someone saved it meanwhile). Nothing was saved. Preview the change again.");
     }
     const backupId = this.writeFormBackup(formId, live, note);
-    await this.sessions.json("POST", `/dashboard/api/form/${formId}`, { json: { id: formId, data } });
+    await this.saveStructure(formId, data);
     const after = toPostableForm(await this.adminForm(formId));
     const mismatches = [];
     for (const e of edits) {
@@ -1289,6 +1289,13 @@ var AdminService = class {
       backupId,
       undo: UNDO
     };
+  }
+  /** Saves the steps, questions and options. As numbers: config-panel takes `active: false` for "not given", which fails the save of a step or option and leaves a question visible. */
+  async saveStructure(formId, data) {
+    const shown = (n) => ({ ...n, active: n.active === false || Number(n.active) === 0 ? 0 : 1 });
+    const question = (e) => ({ ...shown(e), options: e.options.map(shown) });
+    const body = { ...data, groups: data.groups.map((g) => ({ ...shown(g), elements: g.elements.map(question) })), elements: data.elements.map(question) };
+    return this.sessions.json("POST", `/dashboard/api/form/${formId}`, { json: { id: formId, data: body } });
   }
   previewRestore(backupId) {
     this.requireEditsEnabled();
@@ -1316,7 +1323,7 @@ var AdminService = class {
         const safety = this.writeFormBackup(formId, again, `Before restoring ${backupId}`);
         const liveIds = collectIds(current);
         stripUnknownIds(target, liveIds);
-        await this.sessions.json("POST", `/dashboard/api/form/${formId}`, { json: { id: formId, data: target } });
+        await this.saveStructure(formId, target);
         return { restored: backupId, backupId: safety, undo: UNDO };
       }
     });
@@ -1418,6 +1425,9 @@ function applyEdit(data, e, summary, warnings) {
     set("label", e.label);
   }
   if (e.helpText !== void 0) set(e.target === "group" ? "description" : "sub_text", e.helpText, "help text");
+  if (e.active === false && e.target === "option" && node.products?.length) {
+    throw new Error(`${name} is linked to a product, and the storefront shows such an option for as long as the product is active, so hiding the option here would do nothing. Hide it with a rule instead: preview_create_rule with an always-true condition and the effect hide on this option. (Making the product inactive hides it in every configurator.)`);
+  }
   if (e.active !== void 0) set("active", e.active, "visible");
   if (e.order !== void 0) set("order", e.order);
   if (e.state !== void 0) {
@@ -1465,6 +1475,7 @@ function applyEdit(data, e, summary, warnings) {
       else node.prices.push({ id: null, country_id: e.price.countryId, price: e.price.amount, vat_id: null, type: "sales" });
     }
   }
+  warnings.push(...keptTranslations(name, node.translation, { label: e.label, [e.target === "group" ? "description" : "sub_text"]: e.helpText, placeholder: e.placeholder }, e.translation));
   if (e.translation) {
     for (const [k, v] of Object.entries(e.translation)) {
       if (!/^[a-z]{2}_[a-z_]+$/.test(k)) throw new Error(`Translation keys look like "da_label"; got "${k}".`);
@@ -1707,8 +1718,14 @@ var LoginPage = class {
   #lastError = null;
   #nonce = "";
   #waiters = [];
-  /** Resolves true as soon as the user has logged in on the page, false after ms. */
-  waitForLogin(ms) {
+  /** Whether the current link was opened. While it was not, the user may not have seen it. */
+  opened = false;
+  /** Resolves as soon as the user has logged in on the page, or after ms; much sooner when nobody opens the link. */
+  async waitForLogin(ms) {
+    const first = this.opened ? ms : Math.min(ms, 15e3);
+    if (!await this.#wait(first) && this.opened && ms > first) await this.#wait(ms - first);
+  }
+  #wait(ms) {
     return new Promise((resolve) => {
       const w = { resolve, timer: setTimeout(() => { this.#waiters = this.#waiters.filter((x) => x !== w); resolve(false); }, ms) };
       this.#waiters.push(w);
@@ -1737,9 +1754,11 @@ var LoginPage = class {
       this.#token = crypto2.randomBytes(24).toString("hex");
       this.#url = `http://127.0.0.1:${this.#port}/login/${this.#token}`;
       this.#lastError = null;
+      this.opened = false;
       return this.#url;
     }
     if (this.#url) return this.#url;
+    this.opened = false;
     this.#token = crypto2.randomBytes(24).toString("hex");
     const server = http.createServer((req, res) => {
       this.#handle(req, res).catch(() => {
@@ -1796,6 +1815,7 @@ var LoginPage = class {
       return;
     }
     if (req.method === "GET") {
+      this.opened = true;
       this.#send(res, 200, this.#form());
       return;
     }
@@ -3056,11 +3076,11 @@ function registerTools(server, { sessions, quote, admin, loginPage }) {
     "connection_status",
     {
       title: "Log in and show the connection",
-      description: "Call this first in every conversation. When the user is logged in it shows which config-panel, which user and level, and whether edits are on. When not, it returns loginUrl: a login page on the user's own computer. Give the user that link as a clickable link (send it to them first), then call this tool again with waitSeconds (e.g. 150): it answers as soon as they have logged in, so they do not have to tell you. Never ask for the username or password in the chat. Use newLogin to switch user, to turn edits on or off, or to forget a remembered login.",
+      description: "Call this first in every conversation. When the user is logged in it shows which config-panel, which user and level, and whether edits are on. When not, it returns loginUrl: a login page on the user's own computer. Give the user that link as a clickable link (send it to them first), then call this tool again with waitSeconds (e.g. 150): it answers as soon as they have logged in, so they do not have to tell you, or after 15 seconds when nobody has opened the link: then end your turn with the link. Never ask for the username or password in the chat. Use newLogin to switch user, to turn edits on or off, or to forget a remembered login.",
       inputSchema: {
         again: z.boolean().optional().describe("Log in again with the same login even if already logged in"),
         newLogin: z.boolean().optional().describe("Forget the current login (also the one remembered on this computer) and give a brand-new login link (to switch user, to turn edits on or off, or when the user says the login link has expired)"),
-        waitSeconds: z.number().int().min(1).max(170).optional().describe("When not logged in: wait up to this long for the user to log in on the page, then answer")
+        waitSeconds: z.number().int().min(1).max(170).optional().describe("When not logged in: wait up to this long for the user to log in on the page, then answer. Only after you gave the user the link")
       },
       annotations: READ
     },
@@ -3081,7 +3101,7 @@ function registerTools(server, { sessions, quote, admin, loginPage }) {
           loggedIn: false,
           loginUrl,
           lastLoginError: loginPage.lastError ?? void 0,
-          tellTheUser: waitSeconds ? "Still waiting for the login. Remind the user of the link, then call connection_status with waitSeconds again." : "Open this link to log in to your config-panel. It is a page on your own computer: enter your config-panel address, username and password there (never in this chat). Then call connection_status with waitSeconds to be told as soon as they are logged in."
+          tellTheUser: waitSeconds && !newLogin ? loginPage.opened ? "The user has the login page open but has not logged in yet. Call connection_status with waitSeconds again." : "Nobody has opened the link, so the user may not have seen it: what you write before a tool call is not always shown. Answer now with the link and end your turn; ask the user to write when they are logged in." : (newLogin ? "Give the user this link now, before you wait or do anything else; if edits are needed, ask them to tick \"Allow Claude to edit configurators\". " : "") + "Open this link to log in to your config-panel. It is a page on your own computer: enter your config-panel address, username and password there (never in this chat). Then call connection_status with waitSeconds to be told as soon as they are logged in."
         };
       }
       await sessions.ensure({ force: again === true });
@@ -3860,9 +3880,9 @@ function summarizeRequest(d) {
 }
 
 // src/index.ts
-var VERSION = "1.5.0";
+var VERSION = "1.5.1";
 var INSTRUCTIONS = `Tools for one Mercura config-panel (CPQ) installation: configure products, price them, and create quotes, look up quotes and the catalogue, and (for admins, when edits are switched on) change configurators.
-- First, before anything else: call connection_status. If the user is not logged in yet it returns loginUrl, a login page on the user's own computer: send the user that link, then call connection_status with waitSeconds (e.g. 150); it answers as soon as they have logged in. A login the user chose to remember is restored automatically when the plugin starts.
+- First, before anything else: call connection_status. If the user is not logged in yet it returns loginUrl, a login page on the user's own computer: send the user that link, then call connection_status with waitSeconds (e.g. 150); it answers as soon as they have logged in. Never wait before the user has the link. A login the user chose to remember is restored automatically when the plugin starts.
 - Never ask for, accept or repeat a username or password in the conversation. If the user pastes a password, do not use it; tell them to use the login link instead and to consider changing the password.
 - A quote is built in a headless copy of the storefront: the configurator's own rules run, so visibility, required answers and prices are exactly what a shopper sees. Prices include VAT.
 - Never submit a quote, save a configurator edit or restore a backup without showing the user what will happen and getting an explicit yes.

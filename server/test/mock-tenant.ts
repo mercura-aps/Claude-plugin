@@ -16,6 +16,8 @@ export type MockTenant = {
   adminSaves: unknown[];
   /** The configurator as the admin API gives it; saves change it. */
   adminForm: Record<string, any>;
+  /** The configurator as the storefront gets it; saves do not change it. */
+  publicForm: Record<string, any>;
   /** The storefront's appearance values, by field id. */
   appearance: Map<number, Record<string, any>>;
   logins: number;
@@ -36,6 +38,9 @@ export async function startMockTenant(fixtureDir: string, options: { level?: str
       return { group: form.groups, element: elements, option: elements.flatMap((e: any) => e.options) } as Record<"group" | "element" | "option", any[]>;
     };
     const [was, now] = [nodes(adminForm), nodes(data)];
+    // config-panel's Sanitization::getNumberOrNull makes null of false: a step or option then breaks the save, a question stays visible.
+    if ([...now.group, ...now.option].some((n) => n.active === false)) return "Server Error";
+    for (const n of [...now.group, ...now.element, ...now.option]) n.active = n.active === false ? 1 : Number(n.active ?? 1);
     const used = admin.used();
     for (const kind of ["group", "element", "option"] as const) {
       const ids = new Set(now[kind].map((n) => n.id));
@@ -102,7 +107,7 @@ export async function startMockTenant(fixtureDir: string, options: { level?: str
         admin.state.onWrite?.();
         state.adminSaves.push(JSON.parse(body));
         const wrong = admin.state.dropSaves ? null : saveForm(JSON.parse(body).data);
-        return wrong ? send(422, { message: wrong, errors: { form: [wrong] } }) : send(200, { message: "Saved" });
+        return wrong === "Server Error" ? send(500, { message: wrong }) : wrong ? send(422, { message: wrong, errors: { form: [wrong] } }) : send(200, { message: "Saved" });
       }
       if (p === `/dashboard/forms/${mapped.formId}` && req.method === "PUT") {
         admin.state.onWrite?.();
@@ -211,7 +216,7 @@ export async function startMockTenant(fixtureDir: string, options: { level?: str
     get drafts() { return state.drafts; },
     get adminSaves() { return state.adminSaves; },
     get logins() { return state.logins; },
-    admin, adminForm, appearance,
+    admin, adminForm, publicForm: mapped.form, appearance,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   } as MockTenant;
 }

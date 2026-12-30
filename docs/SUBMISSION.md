@@ -2,17 +2,17 @@
 
 Submission happens in Anthropic's developer portal, from Mercura's claude.ai organization. It can't be done from the command line. Sources: [Publish to the directory](https://claude.com/docs/directory/publish), [Submit a plugin](https://claude.com/docs/plugins/submit), [Pre-submission checklist](https://claude.com/docs/plugins/pre-submission-checklist).
 
-This page is for **version 1.5.0**: login through a local login page, with an optional "Remember me on this computer" that uses the operating system's password store.
+This page is for **version 1.5.1**: login through a local login page, with an optional "Remember me on this computer" that uses the operating system's password store.
 
 ## Before you submit
 
 1. **Who submits**: an **Owner** of Mercura's claude.ai organization on a Team or Enterprise plan (on Enterprise, also anyone with a custom role that has the **Directory** permission), or a Pro, Max or Ultra account. Free accounts can't submit. The first organization to submit this repository folder owns the listing, so submit from Mercura's organization account, not a personal one.
 2. **Connect GitHub** on claude.ai in that organization, with a GitHub account that can push to `mercura-aps/Claude-plugin`. The portal checks push access before it lets you create or submit.
-3. **Commit 1.5.0 to the repository**:
+3. **Commit 1.5.1 to the repository**:
    - the `plugins/mercura-config-panel/server/` folder;
    - all seven skills: configure-and-quote, quotes-and-catalogue, edit-configurator, build-configurator, customer-dashboard, integrations-and-frontend and set-up;
    - `commands/login.md`, `commands/help.md`, `plugin.json` and the README.
-   - Bump `version` to 1.5.0 in `.claude-plugin/marketplace.json` as well.
+   - Bump `version` to 1.5.1 in `.claude-plugin/marketplace.json` as well.
 4. **Keep binaries out of the plugin folder**. Never commit `mercura-config-panel.plugin` or any `.zip` inside `plugins/mercura-config-panel/`: archives are held for a reviewer. `release/` is git-ignored for that purpose.
 5. **Check `server/index.mjs` size**. It is about 235 KiB today, and any non-image file over 256 KiB is held for a reviewer. `npm run release` stops when it is larger. If it grows past 256 KiB, split it into several readable files.
 6. **Keep the README true**. "What the plugin runs, sends and stores" must match the code exactly. A first submission that fails the security scan is rejected. Re-check it whenever the code changes what it runs, where it connects or what it stores.
@@ -30,8 +30,8 @@ This page is for **version 1.5.0**: login through a local login page, with an op
    - Select **Validate**. Fix anything marked **Blocking**, push the fix, then select **Re-validate**.
 3. **Listing details** are read from `plugin.json` and the plugin's README. Check them:
    - Name `mercura-config-panel`, display name *Mercura config-panel*, author *Mercura*.
-   - The description in `plugin.json` (1.5.0) is what the listing shows.
-4. **Data handling**: suggested answers, based on what the 1.5.0 code does:
+   - The description in `plugin.json` (1.5.1) is what the listing shows.
+4. **Data handling**: suggested answers, based on what the 1.5.1 code does:
 
    | Question | Answer |
    |---|---|

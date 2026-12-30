@@ -10,7 +10,7 @@
       "name": "mercura-config-panel",
       "source": "./plugins/mercura-config-panel",
       "description": "Configure products, see live prices and create quotes in your Mercura config-panel; look up quotes and products; build a customer dashboard; admins can build and change configurators, rules, parts lists, quote documents, catalogue and more, with preview, confirmation and local backups.",
-      "version": "1.5.0",
+      "version": "1.5.1",
       "category": "productivity",
       "tags": [
         "cpq",

@@ -70,6 +70,21 @@ async function run(version: AdminVersion) {
       assert.equal(hello.data.suggestions.length, 2, hello.text);
     });
 
+    // Turning edits on: the link comes at once, and nobody waits minutes for a link the user has not seen.
+    const since = Date.now();
+    const again = await customer.call("connection_status", { newLogin: true, waitSeconds: 150 });
+    const gaveLink = Date.now() - since;
+    const waited = await customer.call("connection_status", { waitSeconds: 150 });
+    const gaveUp = Date.now() - since;
+    check("a new login gives its link at once, and waiting stops soon when nobody opens it", () => {
+      assert.ok(gaveLink < 3000 && /^http:\/\/127/.test(again.data.loginUrl), `${gaveLink} ms: ${again.text}`);
+      assert.ok(gaveUp < 25000 && waited.data.loginUrl === again.data.loginUrl, `${gaveUp} ms`);
+      assert.match(waited.data.tellTheUser, /end your turn/);
+    });
+    await fetch(again.data.loginUrl);
+    const opened = await customer.call("connection_status", { waitSeconds: 1 });
+    check("and goes on once the user has the page open", () => assert.match(opened.data.tellTheUser, /has the login page open/));
+
     const dash = await admin.call("build_customer_dashboard", { companyName: "Acme <Doors> & \"Co\"" });
     const html: string = dash.data.html;
     check("the dashboard shows every option, the pages of config-panel and who to contact", () => {

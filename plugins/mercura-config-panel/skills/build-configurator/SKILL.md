@@ -5,7 +5,7 @@ description: For config-panel admins, build and change Mercura configurators and
 
 # Build configurators and the catalogue
 
-1. Call `connection_status` (if it gives a login link, send it, then call it again with `waitSeconds: 150` to be told when they are logged in). The user must be logged in, admin or higher, with edits on. If edits are off, call it again with `newLogin: true` and ask them to log in with "Allow Claude to edit configurators" ticked. Never ask for or use a password in the chat.
+1. Call `connection_status` (if it gives a login link, send it, then call it again with `waitSeconds: 150` to be told when they are logged in). The user must be logged in, admin or higher, with edits on. If edits are off, call it again with `newLogin: true`, give the user the link right away, and ask them to log in with "Allow Claude to edit configurators" ticked. Never ask for or use a password in the chat.
 2. Read before writing: `list_configurators`, `get_form_outline` (ids of groups, elements and options), `list_rules` / `get_rule`, `list_products`, `get_localizations` (country slugs), `list_vat_and_discount_groups`.
 3. Plan with the matching preview tool. Every preview saves nothing and returns a confirmation token:
 

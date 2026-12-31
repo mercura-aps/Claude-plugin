@@ -43,6 +43,7 @@ You log in once per Claude session; the page remembers your address and username
 - "What can I do here?" (or `/mercura-config-panel:help`)
 - "Build our dashboard page."
 - "Which configurators do we have?"
+- "I want a configurator for garden sheds. My company is Acme Sheds, acme.example." (admins, with edits on) Claude asks a few questions and builds a first version.
 - "Configure a 24-month Business support plan for 40 users in manufacturing and tell me the price."
 - "Make that a quote for Ada Lovelace at Analytical Engines, ada@example.com."
 - "Find our latest quotes for Analytical Engines."

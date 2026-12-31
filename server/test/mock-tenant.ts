@@ -155,7 +155,7 @@ export async function startMockTenant(fixtureDir: string, options: { level?: str
       return send(200, {
         current_page: 1, last_page: 1, per_page: 25, total: 1, from: 1, to: 1, links: [], path: "/api/forms",
         first_page_url: "/api/forms?page=1", last_page_url: "/api/forms?page=1", next_page_url: null, prev_page_url: null,
-        data: [{ id: mapped.formId, name: mapped.formName, active: 1, description: "Fixture form", order: 0 }],
+        data: [{ id: mapped.formId, name: mapped.formName, active: 1, description: "Fixture form", order: 0, created_by: 1, translation: null, image: null }],
       });
     }
     if (p === "/api/request-fields") {

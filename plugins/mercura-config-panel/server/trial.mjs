@@ -89,7 +89,7 @@ function trialRule(rule, ctx) {
 }
 function trialView(view) {
   const els = new Map();
-  for (const s of view.sections ?? []) for (const e of s.elements ?? []) els.set(e.id, { ...e, group: s.label, groupHidden: s.hidden });
+  for (const s of view.sections ?? []) for (const e of s.elements ?? []) els.set(e.id, { ...e, group: s.label, hidden: Boolean(e.hidden || s.hidden) });
   return els;
 }
 function trialDiff(live, trial) {
@@ -222,6 +222,35 @@ export async function runTrial(sessions, admin, a, { newQuote, overrides: gatewa
     const kept = [...(stored.formula_effects ?? [])].sort((x, y) => Number(x.order ?? 0) - Number(y.order ?? 0)).filter((e) => !c.removed.includes(Number(e.id))).map((e) => ({ type: e.type, form_group_id: e.form_group_id, form_element_id: e.form_element_id, form_option_id: e.form_option_id, expression: cleanTree(e.formula_expression) }));
     ruleAfter = { ...c, condition: await expand(c.condition === undefined ? cleanTree(stored.formula_expression) : c.condition), effects: await effectsFor([...kept, ...c.add]) };
   }
+  /** Rules of an inactive configurator, which the storefront does not serve either: read from config-panel and built like a previewed one. */
+  let storedRules = null;
+  const notRead = [];
+  const readRules = async () => {
+    const on = (await admin.listRules(realId)).filter((r) => trialActive(r.active));
+    const out = [];
+    for (let i = 0; i < on.length; i += 8) {
+      out.push(...await Promise.all(on.slice(i, i + 8).map(async ({ id, name }) => {
+        try {
+          const body = await sessions.json("GET", `/dashboard/api/formula-constraints/${id}`);
+          const rule = body?.data ?? body;
+          const effects = [...(rule.formula_effects ?? [])].sort((x, y) => Number(x.order ?? 0) - Number(y.order ?? 0));
+          // What only config-panel's rule builder can make cannot be built here.
+          if (effects.some((e) => e.product_queryable || e.product_queryable_id)) throw new Error("product query");
+          return { ...rule, condition: await expand(cleanTree(rule.formula_expression)), effects: await effectsFor(effects.map((e) => ({ ...e, expression: cleanTree(e.formula_expression) }))) };
+        } catch {
+          notRead.push(name ?? `rule ${id}`);
+          return null;
+        }
+      })));
+    }
+    return out.filter(Boolean);
+  };
+  const rulesOf = async (url, id) => {
+    const served = await real("/formula-constraints", url);
+    if (served || isNew) return unwrapRules(served);
+    storedRules ??= readRules().catch(() => (notRead.push("all of its rules"), []));
+    return (await storedRules).map((rule) => ({ ...trialRule(rule, ctxFor(url, id)), id: Number(rule.id) }));
+  };
   const changeRules = (rules, url, id) => {
     let out = rules.map((r) => ({ ...r, form_id: id }));
     if (t.removeRuleIds) out = out.filter((r) => !t.removeRuleIds.includes(Number(r.id)));
@@ -241,7 +270,7 @@ export async function runTrial(sessions, admin, a, { newQuote, overrides: gatewa
       return withFormId(trialPublicForm(structuredClone(t.structure), live, ctxFor(url, id)), id);
     });
     overrides.set(`/api/form/${id}/formula-constraints`, async (url) => {
-      const rules = unwrapRules(await real("/formula-constraints", url));
+      const rules = await rulesOf(url, id);
       return changed ? changeRules(rules, url, id) : rules.map((r) => ({ ...r, form_id: id }));
     });
     overrides.set(`/api/form/${id}/queries`, async (url) => (await real("/queries", url)) ?? { formula_values: [], formula_effects: [] });
@@ -268,7 +297,8 @@ export async function runTrial(sessions, admin, a, { newQuote, overrides: gatewa
     differences: live ? trialDiff(live.view, trial.view) : ["(a new configurator: there is no live version to compare with)"],
     withChange: trialCompact(trial.view),
     notes: [
-      ...(usedStored ? ["The configurator is inactive, so the storefront does not serve it: both runs were built from config-panel's stored version. Rules already on it are included only once it is active."] : []),
+      ...(usedStored ? ["The configurator is inactive, so the storefront does not serve it: both runs were built from config-panel's stored version, with the rules that are on."] : []),
+      ...(notRead.length ? [`Not included, because they could not be read or use a product query: ${notRead.join(", ")}.`] : []),
       ...(live?.notes ?? []).map((n) => `Live: ${n}`), ...trial.notes.map((n) => `With the change: ${n}`)
     ],
     caveats: [

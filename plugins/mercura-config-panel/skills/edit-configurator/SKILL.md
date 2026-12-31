@@ -37,7 +37,7 @@ If the tools that change things (`preview_form_edit`, `apply_form_change`) are m
 
 ## Rules of thumb
 
-- **Hiding is not optional.** An element hidden with `active: false` that is still `required` blocks the quote with no visible error. When you hide a required element, also set `state: "open"`.
+- **Hiding is not optional.** An element hidden with `active: false` that is still `required` blocks the quote with no visible error, and so does a required element in a hidden step. When you hide one, also set `state: "open"` in the same call. The preview warns when you did not: preview again, do not save it.
 - **An option linked to a product** is shown for as long as the product is active, so hiding the option does nothing and the plugin refuses it. Hide it with a rule (`preview_create_rule`, always-true condition, effect `hide` on the option), and tell the user it is a rule they can switch off again.
 - **Hide rather than remove** when the user may want it back. What a rule still uses cannot be removed: change or delete the rule first, after asking.
 - **Prices** are per country, in major units, **VAT included**. A country without a price row prices the option at 0: when the user gives one price, ask about the other countries in the outline. An option linked to a product takes the product's price; change that in the catalogue instead.
@@ -46,6 +46,8 @@ If the tools that change things (`preview_form_edit`, `apply_form_change`) are m
 - **Translations** use config-panel's keys, e.g. `{"da_label": "Bredde", "de_sub_text": "…"}`. A new name does not change them: shoppers in those languages keep seeing the old one. When a warning lists such translations, offer the new texts and preview the name and the translations together.
 - **Changing a rule**: `condition` replaces the whole condition, so start from the one `get_rule` returns. To change an effect, remove it and add the new one in the same call.
 - **Not possible here**: copying or deleting a configurator, and sorting rules into categories. Say so and link to config-panel: `<config-panel address>/dashboard/form-builder/<form id>`.
+
+- **Making it visible to shoppers** (`active: true` in `preview_form_settings`) always takes a yes of its own, also when the user asked for it in those words. Preview it, tell them which prices, sizes and texts are still examples or missing, ask whether it can go live like that, and end your turn there.
 
 ## Undo
 

@@ -1,6 +1,6 @@
 ---
 name: build-configurator
-description: For config-panel admins, build and change Mercura configurators and everything around them - configurators, steps, settings, rules, saved expressions, bill of materials, quote document templates, products, properties, VAT, discount groups, categories, media, users and storefront appearance. Use when an admin asks to build, create, set up or copy a configurator ("build a configurator like this website"), add a rule ("hide X when Y"), add products or prices, or set up VAT or dealer discounts.
+description: For config-panel admins, build and change Mercura configurators and everything around them - configurators, steps, settings, rules, saved expressions, bill of materials, quote document templates, products, properties, VAT, discount groups, categories, media, users and storefront appearance. Use when an admin asks to build, create, set up or copy a configurator ("build a configurator like this website"), add a rule ("hide X when Y"), add products or prices, or set up VAT or dealer discounts. When a user only says what they sell and wants a first configurator for it, use guided-build.
 ---
 
 # Build configurators and the catalogue
@@ -32,7 +32,7 @@ description: For config-panel admins, build and change Mercura configurators and
 | Undo any of these | `list_backups`, `preview_restore` |
 
 4. Show the user the summary and warnings in a few lines. For configurator structure and rules (new configurator, steps, questions, edits, restores; new, changed, switched or deleted rules), offer to try it first with `trial_change`: give the token and typical answers (by question label or id; new questions by label). It runs the storefront's own form engine on this computer on the live and the changed configurator and reports the differences: questions shown or hidden, required, values set by rules, option visibility and prices, total and messages. It saves nothing; the token stays valid. The parts list, products, VAT, templates and appearance cannot be tried this way; use a sandbox config-panel for those (log in to it with `connection_status` `newLogin: true`).
-5. Only after an explicit yes, call `apply_form_change` with the token. How it was is saved on this computer first; if that fails, nothing is changed. Report the result (new ids, whether the check after saving passed, that it can be undone).
+5. Only after an explicit yes to what you showed, call `apply_form_change` with the token. "Publish it" is a request, not that yes: say first what is still an example or missing, ask whether it can go live like that, and end your turn. How it was is saved on this computer first; if that fails, nothing is changed. Report the result (new ids, whether the check after saving passed, that it can be undone).
 6. Never repeat a create that may have half-succeeded: errors name the id that was created; continue from that id, or offer to undo with the backup the error names.
 
 ## Pitfall: integrations and frontend work

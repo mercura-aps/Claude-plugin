@@ -10,7 +10,7 @@ This page is for **version 1.5.1**: login through a local login page, with an op
 2. **Connect GitHub** on claude.ai in that organization, with a GitHub account that can push to `mercura-aps/Claude-plugin`. The portal checks push access before it lets you create or submit.
 3. **Commit 1.5.1 to the repository**:
    - the `plugins/mercura-config-panel/server/` folder;
-   - all seven skills: configure-and-quote, quotes-and-catalogue, edit-configurator, build-configurator, customer-dashboard, integrations-and-frontend and set-up;
+   - all eight skills: configure-and-quote, quotes-and-catalogue, edit-configurator, guided-build, build-configurator, customer-dashboard, integrations-and-frontend and set-up;
    - `commands/login.md`, `commands/help.md`, `plugin.json` and the README.
    - Bump `version` to 1.5.1 in `.claude-plugin/marketplace.json` as well.
 4. **Keep binaries out of the plugin folder**. Never commit `mercura-config-panel.plugin` or any `.zip` inside `plugins/mercura-config-panel/`: archives are held for a reviewer. `release/` is git-ignored for that purpose.

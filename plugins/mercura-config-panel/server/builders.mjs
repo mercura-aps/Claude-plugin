@@ -7,6 +7,9 @@ const CHANNELS = ["pdf", "excel", "checkout", "email"];
 const isTrue = (v) => v === true || v === 1 || v === "1";
 const byOrder = (a, b) => Number(a.order ?? 0) - Number(b.order ?? 0) || Number(a.id) - Number(b.id);
 
+const isOff = (v) => v === false || v === 0 || v === "0";
+const isBlank = (v) => v == null || String(v).trim() === "";
+
 // ---- rules: config-panel's trees ------------------------------------------------------------------------------------
 
 /** A stored expression tree as this plugin saves one. It has no ids, so the same tree can be made again. */
@@ -65,6 +68,35 @@ const shape = (data) => {
   return JSON.stringify([[...data.groups].sort(byOrder).map((g) => [g.label, isTrue(g.is_repeatable), [...g.elements].sort(byOrder).map(el)]), [...data.elements].sort(byOrder).map(el)]);
 };
 
+/** Required questions without a default answer: the ones a shopper gets stuck on when they are out of sight. The storefront goes by
+ *  is_default on the options of a checkbox only; older configurators have it on other options too. */
+const mustAnswer = (elements) => elements.filter((e) => e.state === "required" && (e.type === "checkbox" ? !e.options.some((o) => isTrue(o.is_default)) : isBlank(e.default_value)));
+const outOfSight = (data) => mustAnswer([...(data.groups ?? []).flatMap((g) => (isOff(g.active) ? g.elements : g.elements.filter((e) => isOff(e.active)))), ...(data.elements ?? []).filter((e) => isOff(e.active))]);
+/** Warns about questions that `data` hides and still requires, and `before` did not: the storefront then refuses every quote. */
+export function stuckWarnings(before, data) {
+  const already = new Set(outOfSight(before).map((e) => e.id));
+  const stuck = outOfSight(data).filter((e) => !already.has(e.id));
+  return stuck.length ? [`Shoppers would no longer see ${stuck.map((e) => `"${e.label}" (element ${e.id})`).join(", ")}, but still have to answer, so nobody could send a quote. Do not save it like this: preview again with state "open" on ${stuck.length === 1 ? "that question" : "each of them"} in the same change.`] : [];
+}
+/** Refuses limits and a default that no answer can meet. `e`: a question as config-panel stores it. */
+export function checkNumbers(e, name) {
+  if (!NUMERIC.includes(e.type)) return;
+  const [min, max] = [e.min, e.max].map((v) => (isBlank(v) ? null : Number(v)));
+  if (min !== null && max !== null && min > max) throw new Error(`${name}: min ${min} is above max ${max}, so no answer would be possible.`);
+  if (e.default_value == null) return;
+  const value = isBlank(e.default_value) ? NaN : Number(e.default_value);
+  if (!Number.isFinite(value)) throw new Error(`${name}: the default must be a number, not "${e.default_value}".`);
+  if ((min !== null && value < min) || (max !== null && value > max)) throw new Error(`${name}: the default ${value} is outside its limits (${min ?? "no min"} to ${max ?? "no max"}). Change the default or the limits, so that they fit.`);
+}
+/** Warns about new options that cost nothing, or less than nothing. */
+export function priceWarnings(options) {
+  const below = options.filter((o) => Object.values(o.prices ?? {}).some((p) => p < 0));
+  return [
+    ...(options.some((o) => !o.prices && !o.productIds) ? ["New options without a price get 0 in every country."] : []),
+    ...(below.length ? [`Below zero, so these make the total lower: ${below.map((o) => `"${o.label}"`).join(", ")}. Check with the user that it is a discount.`] : [])
+  ];
+}
+
 /** Warns when a text changes and its translations stay: shoppers in those languages keep seeing the old one. `changed`: field → new text. */
 export function keptTranslations(name, translation, changed, given = {}) {
   const kept = Object.entries(translation ?? {}).filter(([key, text]) => {
@@ -101,7 +133,6 @@ export class Builders {
     const renew = (n) => (n.id = --fresh);
     const countries = change.addQuestions || change.addOptions ? await admin.countries() : [];
     const build = (questions) => this.#kit.buildStructure([{ label: "new", questions }], countries).groups[0].elements;
-    const unpriced = (options) => (options ?? []).some((o) => !o.prices && !o.productIds);
 
     for (const { groupId, after, questions } of change.addQuestions ?? []) {
       const g = group(groupId);
@@ -115,7 +146,7 @@ export class Builders {
       }
       place(g.elements, made, after, "Question");
       for (const e of made) summary.push(`Add question "${e.label}" (${e.type}${e.state === "required" ? ", required" : ""}${e.options.length ? `: ${e.options.map((o) => o.label).join(", ")}` : ""}) to step "${g.label}"`);
-      if (questions.some((q) => unpriced(q.options))) warnings.push("New options without a price get 0 in every country.");
+      warnings.push(...priceWarnings(questions.flatMap((q) => q.options ?? [])));
     }
     for (const { elementId, after, options } of change.addOptions ?? []) {
       const e = element(elementId);
@@ -126,7 +157,7 @@ export class Builders {
       if (e.type !== "checkbox" && made.some((o) => o.is_default)) throw new Error(`"${e.label}" takes one answer: add the option first, then make it the default with preview_form_edit.`);
       place(e.options, made, after, "Option");
       summary.push(`Add to "${e.label}": ${made.map((o) => `option "${o.label}"`).join(", ")}`);
-      if (unpriced(options)) warnings.push("New options without a price get 0 in every country.");
+      warnings.push(...priceWarnings(options));
       if (e.price_type !== "addition" && options.some((o) => o.productIds?.length || Object.values(o.prices ?? {}).some(Boolean))) warnings.push(`"${e.label}" does not add to the price, so the prices of its options are not counted.`);
     }
 
@@ -211,6 +242,7 @@ export class Builders {
       if ((bom?.tables ?? []).some((t) => t.groups.some((g) => g.rows.some((r) => lost.has(Number(r.elementId)))))) warnings.push("The parts list has rows about a question that is removed; those rows become empty. Remove them with preview_bom.");
     }
     if (!summary.length) throw new Error("Nothing to change.");
+    warnings.push(...stuckWarnings(toPostableForm(live), data));
 
     const fp = fingerprint(live);
     const wanted = shape(data);
@@ -276,9 +308,12 @@ export class Builders {
     });
     return { condition: condition ? expression(condition, "condition") : null, effects: trees };
   }
-  #hideWarnings(effects) {
+  /** `form`: left out for an undo, which puts back what was there. */
+  #hideWarnings(effects, form) {
     const optional = new Set(effects.filter((e) => e.type === "optional").map((e) => e.form_element_id));
-    return effects.filter((e) => e.type === "hide" && e.form_element_id != null && !optional.has(e.form_element_id)).map((e) => `Element ${e.form_element_id} is hidden without an "optional" effect: if it is required, shoppers get stuck. Add optional on it in the same rule.`);
+    const steps = effects.filter((e) => e.type === "hide" && e.form_group_id != null).map((e) => (form?.groups ?? []).find((g) => g.id === e.form_group_id));
+    const inSteps = mustAnswer(steps.flatMap((g) => g?.elements ?? [])).filter((e) => !isOff(e.active) && !optional.has(e.id));
+    return [...(inSteps.length ? [`This hides a step with required questions: ${inSteps.map((e) => `"${e.label}" (element ${e.id})`).join(", ")}. Shoppers get stuck on them. Add optional on each of them in the same rule.`] : []), ...effects.filter((e) => e.type === "hide" && e.form_element_id != null && !optional.has(e.form_element_id)).map((e) => `Element ${e.form_element_id} is hidden without an "optional" effect: if it is required, shoppers get stuck. Add optional on it in the same rule.`)];
   }
   async #addEffects(ruleId, effects, order) {
     const { admin, createExpression, resId } = this.#kit;
@@ -291,7 +326,7 @@ export class Builders {
   async previewCreateRule(formId, rule) {
     await this.#kit.needWrite();
     const live = await this.#kit.admin.adminForm(formId);
-    return this.#newRule(formId, rule, this.#ruleParts(live, formId, rule.condition, rule.effects));
+    return this.#newRule(formId, rule, this.#ruleParts(live, formId, rule.condition, rule.effects), live);
   }
   /** A deleted rule, made again from its backup. */
   async previewRuleAgain(formId, before) {
@@ -299,9 +334,9 @@ export class Builders {
     const { name, description, order, active } = before.meta;
     return this.#newRule(formId, { name, description, order, active: isTrue(active) }, { condition: cleanTree(before.constraint.formula_expression), effects: effectsOf(before).map(cleanEffect) });
   }
-  #newRule(formId, rule, { condition, effects }) {
+  #newRule(formId, rule, { condition, effects }, form) {
     const { admin, createExpression } = this.#kit;
-    const warnings = this.#hideWarnings(effects);
+    const warnings = this.#hideWarnings(effects, form);
     if (!rule.order) warnings.push("Order 0 runs first; give rules an order so upstream rules run before downstream ones.");
     const summary = [`New rule "${rule.name}" on form ${formId} (order ${rule.order ?? 0}${rule.active === false ? ", off" : ""}): when ${describeTree(condition)} → ${effects.map(describeEffect).join(", ")}`];
     return this.#kit.pending(summary, warnings, async () => {
@@ -331,7 +366,7 @@ export class Builders {
     const parts = this.#ruleParts(live, formId, change.condition, change.addEffects);
     const removed = new Set(change.removeEffectIds ?? []);
     for (const id of removed) if (!effectsOf(rule).some((e) => Number(e.id) === id)) throw new Error(`Rule ${ruleId} has no effect ${id}. get_rule lists them with their ids.`);
-    return this.#changeRule(formId, rule, { meta: { name: change.name, description: change.description, order: change.order, active: change.active }, condition: parts.condition ?? undefined, add: parts.effects, removed });
+    return this.#changeRule(formId, rule, { meta: { name: change.name, description: change.description, order: change.order, active: change.active }, condition: parts.condition ?? undefined, add: parts.effects, removed, form: live });
   }
   /** The rule as it was in the backup: only what differs is saved. */
   async previewRuleBackTo(formId, live, before) {
@@ -343,7 +378,7 @@ export class Builders {
       ...(same ? { add: [], removed: new Set() } : { condition: cleanTree(before.constraint.formula_expression), add: effectsOf(before).map(cleanEffect), removed: new Set(effectsOf(live).map((e) => Number(e.id))) })
     });
   }
-  #changeRule(formId, rule, { meta, condition, add, removed }) {
+  #changeRule(formId, rule, { meta, condition, add, removed, form }) {
     const { admin, createExpression, fingerprint } = this.#kit;
     const { meta: old, constraint } = rule;
     const ruleId = rule.id;
@@ -359,7 +394,7 @@ export class Builders {
     if (!summary.length) throw new Error("Nothing to change: the rule is already like that.");
     const final = { ...was, ...asked };
     const all = [...kept.map((e) => ({ ...e, expression: null })), ...add];
-    const warnings = this.#hideWarnings(all);
+    const warnings = this.#hideWarnings(all, form);
     if (body && was.active) warnings.push("The rule is off for a moment while it is saved.");
     const mark = (r) => fingerprint([r.meta, meaning(r)]);
     const fp = mark(rule);

@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { AdminApi, errorText as backpackErrorText, isWebPage, listProducts, listQuotes, planProducts, planProductsBackTo, QUOTE_STATUSES, saveProducts } from "./admin-api.mjs";
 import { Backups, previewRestore } from "./backups.mjs";
-import { Builders, cleanTree, describeTree, keptTranslations } from "./builders.mjs";
+import { Builders, checkNumbers, cleanTree, describeTree, keptTranslations, priceWarnings, stuckWarnings } from "./builders.mjs";
 import { runTrial } from "./trial.mjs";
 import { CONTACT, GROUPS, renderCustomerDashboard, suggestions, whatCanIDo } from "./dashboard.mjs";
 
@@ -367,6 +367,9 @@ var AdminService = class {
       if (oneAnswer && e.defaultValue != null) throw new Error(`Question "${e.label}" is a ${e.type}: mark its default with isDefault on that option.`);
       if (oneAnswer && defaults.length > 1) throw new Error(`Question "${e.label}" takes one answer, but ${defaults.length} options are marked as default: ${defaults.map((o) => o.label).join(", ")}.`);
       if (oneAnswer) for (const o of options) o.is_default = false;
+      const reversed = options.find((o) => o.min_quantity != null && o.min_quantity > o.max_quantity);
+      if (reversed) throw new Error(`Option "${reversed.label}": min quantity is above max quantity.`);
+      checkNumbers({ type: e.type, min: e.min, max: e.max, default_value: e.defaultValue }, `Question "${e.label}"`);
       return {
         id: nid(), label: e.label, type: e.type, state: e.required ? "required" : "open", active: true, order: i,
         placeholder: e.placeholder ?? null, image: null, model_3d: null,
@@ -450,7 +453,7 @@ var AdminService = class {
         };
       }
     });
-    return { changes: summary, warnings: os && groupsSpec.some((g) => g.questions.some((q) => (q.options ?? []).some((o) => !o.prices && !o.productIds))) ? ["Options without a price get 0 in every country."] : [], confirmationToken: pending.token, next: "Show this to the user. Only after they confirm, call apply_form_change with the token." };
+    return { changes: summary, warnings: [...priceWarnings(optionsIn(groupsSpec)), ...(active ? [GOES_LIVE] : [])], confirmationToken: pending.token, next: "Show this to the user. Only after they confirm, call apply_form_change with the token." };
   }
   async previewAddSteps(formId, groupsSpec) {
     this.requireEditsEnabled();
@@ -474,7 +477,7 @@ var AdminService = class {
         return { saved: true, verified: (after.groups ?? []).length === data.groups.length && !defaultsNotSet.length, ...(defaultsNotSet.length ? { defaultsNotSet } : {}), backupId, undo: UNDO };
       }
     });
-    return { formId, changes: summary, confirmationToken: pending.token, next: "Show this to the user. Only after they confirm, call apply_form_change with the token." };
+    return { formId, changes: summary, warnings: priceWarnings(optionsIn(groupsSpec)), confirmationToken: pending.token, next: "Show this to the user. Only after they confirm, call apply_form_change with the token." };
   }
   /** One save: `json` to the admin API's `resource`, or `fields` to Backpack's `entity` where config-panel is older than 1.116.0. */
   async #store(op, resource, json, entity, id, fields) {
@@ -550,7 +553,7 @@ var AdminService = class {
     }
     if (!summary.length) throw new Error("Nothing to change: the settings are already like that.");
     const fp = fingerprint(before);
-    return this.#pendingResult([`Form ${formId} "${before.name}": ` + summary.join("; ")], [...after.active === false && before.active ? ["An inactive configurator cannot be opened in the storefront."] : [], ...exact ? [] : keptTranslations(`"${before.name}"`, before.translation, { name: edit.name, description: edit.description }, edit.translation)], async () => {
+    return this.#pendingResult([`Form ${formId} "${before.name}": ` + summary.join("; ")], [...after.active === false && before.active ? ["An inactive configurator cannot be opened in the storefront."] : [], ...after.active && !before.active ? [GOES_LIVE] : [], ...exact ? [] : keptTranslations(`"${before.name}"`, before.translation, { name: edit.name, description: edit.description }, edit.translation)], async () => {
       if (fingerprint(await this.#settings(formId)) !== fp) throw new Error("The configurator changed since the preview. Nothing was saved. Preview again.");
       const { categoryIds, imageIds, documentationIds, ...rest } = after;
       await this.sessions.json("PUT", `/dashboard/forms/${formId}`, { json: { ...rest, formCategories: categoryIds, images: imageIds, documentation_ids: documentationIds } });
@@ -1242,7 +1245,16 @@ var AdminService = class {
     const data = toPostableForm(admin);
     const summary = [];
     const warnings = [];
-    for (const edit of edits) applyEdit(data, edit, summary, warnings);
+    const countries = edits.some((e) => e.price) ? await this.countries() : [];
+    for (const edit of edits) applyEdit(data, edit, summary, warnings, countries);
+    if (!summary.length) throw new Error("Nothing to change: the configurator is already like that.");
+    // After all edits, because a limit and the default that goes with it may come as two.
+    for (const e of edits) {
+      if (e.target !== "element" || [e.min, e.max, e.defaultValue].every((v) => v === void 0)) continue;
+      const node = findNode(data, "element", e.id);
+      checkNumbers(node, `element ${e.id} "${node.label}"`);
+    }
+    warnings.push(...stuckWarnings(toPostableForm(admin), data));
     let usage = null;
     if (edits.some((e) => e.active === false || e.state)) {
       usage = await this.sessions.json("GET", `/dashboard/form-builder/${formId}/constraint-usage`).catch(() => null);
@@ -1454,7 +1466,10 @@ function expectedFields(e) {
   if (e.price) out[`price:${e.price.countryId}`] = e.price.amount;
   return out;
 }
-function applyEdit(data, e, summary, warnings) {
+/** The new options in steps as preview_create_configurator takes them. */
+var optionsIn = (steps) => steps.flatMap((g) => g.questions).flatMap((q) => q.options ?? []);
+var GOES_LIVE = "This makes the configurator visible to every shopper. Being asked to publish it is not yet the yes: first tell the user which prices, sizes and texts are still examples or missing, ask whether it can go live like that, and end your turn. Apply it only after their answer.";
+function applyEdit(data, e, summary, warnings, countries) {
   const node = findNode(data, e.target, e.id);
   if (!node) throw new Error(`There is no ${e.target} ${e.id} on this form. Read the outline for ids.`);
   const name = `${e.target} ${e.id} "${node.label}"`;
@@ -1512,6 +1527,8 @@ function applyEdit(data, e, summary, warnings) {
   if (e.price) {
     only(["option"], "price");
     if (!Number.isFinite(e.price.amount)) throw new Error(`${name}: price must be a number.`);
+    if (countries.length && !countries.some((c) => Number(c.id) === e.price.countryId)) throw new Error(`${name}: there is no country ${e.price.countryId}. Known: ${countries.map((c) => `${c.id} (${c.slug})`).join(", ")}.`);
+    if (e.price.amount < 0) warnings.push(`${name} costs less than zero, so it makes the total lower. Check with the user that it is a discount.`);
     if (node.products?.length) warnings.push(`${name} is linked to a product: the product's price, not this option's, prices it.`);
     const row = node.prices.find((p) => Number(p.country_id) === e.price.countryId && (p.type ?? "sales") === "sales");
     const before = row?.price ?? null;
@@ -3044,7 +3061,7 @@ var answerSchema = z.object({
   value: z.union([z.string(), z.number(), z.array(z.union([z.string(), z.number()])), z.null()]).describe("Option id/Slug/label (a list for a checkbox), or the number/text to enter; null clears it"),
   quantities: z.record(z.string(), z.number()).optional().describe("Option id/label \u2192 quantity, for options with a quantity")
 });
-var editSchema = z.object({
+var editSchema = z.strictObject({
   target: z.enum(["group", "element", "option"]),
   id: z.number().int(),
   label: z.string().optional(),
@@ -3060,7 +3077,7 @@ var editSchema = z.object({
   isDefault: z.boolean().optional().describe("Checkbox options: selected by default"),
   minQuantity: z.number().int().nullable().optional(),
   maxQuantity: z.number().int().nullable().optional(),
-  price: z.object({ countryId: z.number().int(), amount: z.number() }).optional().describe("Option sales price in one country, major units, VAT included. Country ids are in get_form_outline."),
+  price: z.strictObject({ countryId: z.number().int(), amount: z.number() }).optional().describe("Option sales price in one country, major units, VAT included. Country ids are in get_form_outline."),
   translation: z.record(z.string(), z.string()).optional().describe('Keys like "da_label", "de_sub_text"')
 });
 // ---- helpers for 1.1.0 write tools ----
@@ -3593,21 +3610,21 @@ function registerTools(server, { sessions, quote, admin, loginPage }) {
     "apply_form_change",
     {
       title: "Apply a previewed change (admin)",
-      description: "Admins: save a change previewed with any preview_* tool (form builder, rules, bill of materials, document templates, settings, products, users, appearance, restores...). It changes the live config-panel for everyone. Call only after the user explicitly confirmed that preview. Saves how it was on this computer first (backupId) and checks the result.",
+      description: "Admins: save a change previewed with any preview_* tool (form builder, rules, bill of materials, document templates, settings, products, users, appearance, restores...). It changes the live config-panel for everyone. Call only after the user saw what the preview says and explicitly said yes to it; the request that led to the preview is not that yes. Saves how it was on this computer first (backupId) and checks the result.",
       inputSchema: { confirmationToken: z.string() },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
     },
     wrap(async (a) => admin.apply(a.confirmationToken))
   );
-  const optionSpec = z.object({
+  const optionSpec = z.strictObject({
     label: z.string().min(1),
     helpText: z.string().optional(),
     isDefault: z.boolean().optional().describe("Selected from the start; one per radio or select, any number for a checkbox"),
     prices: z.record(z.string(), z.number()).optional().describe("Country slug/name/id -> price incl. VAT. Omitted: 0 in every country."),
     productIds: z.array(z.number().int()).optional().describe("Catalogue product ids this option adds"),
-    quantity: z.object({ min: z.number().int().min(0), max: z.number().int().min(1) }).optional().describe("Let the shopper pick a quantity")
+    quantity: z.strictObject({ min: z.number().int().min(0), max: z.number().int().min(1) }).optional().describe("Let the shopper pick a quantity")
   });
-  const questionSpec = z.object({
+  const questionSpec = z.strictObject({
     label: z.string().min(1),
     type: z.enum(["radio", "select", "checkbox", "text", "number", "range"]),
     required: z.boolean().optional(),
@@ -3617,7 +3634,7 @@ function registerTools(server, { sessions, quote, admin, loginPage }) {
     defaultValue: z.union([z.string(), z.number()]).optional(),
     options: z.array(optionSpec).optional()
   });
-  const stepSpec = z.object({ label: z.string().min(1), description: z.string().optional(), questions: z.array(questionSpec).min(1) });
+  const stepSpec = z.strictObject({ label: z.string().min(1), description: z.string().optional(), questions: z.array(questionSpec).min(1) });
   server.registerTool(
     "preview_create_configurator",
     {
@@ -3652,15 +3669,15 @@ function registerTools(server, { sessions, quote, admin, loginPage }) {
       description: "Admins: plan what the form builder does to an existing configurator beyond texts and prices (those are preview_form_edit): add questions to a step, add options to a question, move steps, questions (also to another step) and options, change a question's type (radio/select/checkbox, or number/range), let a step repeat, choose an option's products and pictures (media ids), and remove steps, questions or options. What a rule still uses cannot be removed. Saves nothing; returns a token for apply_form_change; try it with trial_change.",
       inputSchema: {
         formId: z.number().int(),
-        addQuestions: z.array(z.object({ groupId: z.number().int(), after: afterSpec, questions: z.array(questionSpec).min(1) })).optional(),
-        addOptions: z.array(z.object({ elementId: z.number().int(), after: afterSpec, options: z.array(optionSpec).min(1) })).optional(),
-        move: z.array(z.object({ target: nodeTarget, id: z.number().int(), toGroupId: z.number().int().optional().describe("Questions only: the step to move it to"), after: afterSpec })).optional(),
-        change: z.array(z.object({
+        addQuestions: z.array(z.strictObject({ groupId: z.number().int(), after: afterSpec, questions: z.array(questionSpec).min(1) })).optional(),
+        addOptions: z.array(z.strictObject({ elementId: z.number().int(), after: afterSpec, options: z.array(optionSpec).min(1) })).optional(),
+        move: z.array(z.strictObject({ target: nodeTarget, id: z.number().int(), toGroupId: z.number().int().optional().describe("Questions only: the step to move it to"), after: afterSpec })).optional(),
+        change: z.array(z.strictObject({
           target: nodeTarget, id: z.number().int(), type: z.enum(["radio", "select", "checkbox", "number", "range"]).optional(),
-          repeatable: z.object({ on: z.boolean(), min: z.number().int().min(0).optional(), max: z.number().int().min(1).nullable().optional() }).optional(),
+          repeatable: z.strictObject({ on: z.boolean(), min: z.number().int().min(0).optional(), max: z.number().int().min(1).nullable().optional() }).optional(),
           productIds: z.array(z.number().int()).optional().describe("Options only: replaces its products"), imageIds: z.array(z.number().int()).optional().describe("Media ids; replaces its pictures")
         })).optional(),
-        remove: z.array(z.object({ target: nodeTarget, id: z.number().int() })).optional(),
+        remove: z.array(z.strictObject({ target: nodeTarget, id: z.number().int() })).optional(),
         reason: z.string().min(5).describe("Why, in the user's words")
       },
       annotations: { readOnlyHint: true, openWorldHint: true }
@@ -3742,7 +3759,7 @@ function registerTools(server, { sessions, quote, admin, loginPage }) {
     {
       title: "Preview adding or updating products (admin)",
       description: "Admins: plan adding or updating catalogue products by SKU: name, active, description, sales prices and cost prices per country slug, and property values (attribute ids, added to what the SKU has). Saves nothing; returns a token for apply_form_change.",
-      inputSchema: { products: z.array(z.object({ sku: z.string().min(1), name: z.string().min(1), active: z.boolean().optional(), description: z.string().optional(), prices: z.record(z.string(), z.number()).optional(), costPrices: z.record(z.string(), z.number()).optional(), attributeIds: z.array(z.number().int()).optional() })).min(1).max(500) },
+      inputSchema: { products: z.array(z.strictObject({ sku: z.string().min(1), name: z.string().min(1), active: z.boolean().optional(), description: z.string().optional(), prices: z.record(z.string(), z.number()).optional(), costPrices: z.record(z.string(), z.number()).optional(), attributeIds: z.array(z.number().int()).optional() })).min(1).max(500) },
       annotations: { readOnlyHint: true, openWorldHint: true }
     },
     wrap(async (a) => admin.previewSyncProducts(a.products))

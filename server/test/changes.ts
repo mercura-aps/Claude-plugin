@@ -139,6 +139,52 @@ async function run(version: AdminVersion) {
     await refused("preview_form_structure", { formId, reason: "wrong ids", remove: [{ target: "option", id: 1 }] }, /no option 1/);
     await refused("preview_form_structure", { formId, reason: "a wrong type", change: [{ target: "element", id: radio.id, type: "number" }] }, /cannot become number/);
 
+    // ---- what a shopper could not answer, or was not meant ----
+    const saysNo = (args: unknown, says: RegExp) => refused("preview_form_edit", { formId, reason: "a check", edits: args }, says);
+    const need = { label: "Weight", type: "radio", required: true, options: [{ label: "Light", prices: { dk: 0 } }, { label: "Heavy", prices: { dk: 0 } }] };
+    const asks = await done("preview_add_configurator_steps", { formId, steps: [{ label: "Load", questions: [need, { ...need, label: "Usual", options: [{ label: "Yes", isDefault: true, prices: { dk: 0 } }] }, { label: "Height", type: "number", min: 10, max: 100, defaultValue: 50 }] }] });
+    const load = form.groups.at(-1);
+    const [weight, , height] = load.elements;
+    const STUCK = /"Weight".*nobody could send a quote.*state "open"/;
+    const hides = (edits: unknown[]) => warned("preview_form_edit", { formId, reason: "not sold now", edits });
+    weight.options[0].is_default = true; // as older configurators have it: the storefront does not go by it here
+    const hidden = await hides([{ target: "element", id: weight.id, active: false }]);
+    const hiddenStep = await hides([{ target: "group", id: load.id, active: false }]);
+    const opened = await hides([{ target: "group", id: load.id, active: false }, { target: "element", id: weight.id, state: "open" }]);
+    const ruled = (effects: unknown[]) => warned("preview_create_rule", { formId, name: "No load", order: 1, condition: { value: { type: "boolean", constant: true } }, effects });
+    const byRule = await ruled([{ type: "hide", groupId: load.id }]);
+    const byGoodRule = await ruled([{ type: "hide", groupId: load.id }, { type: "optional", elementId: weight.id }]);
+    check("warns when a required question goes out of sight, also with its step or by a rule", () => {
+      assert.match(hidden, STUCK);
+      assert.match(hiddenStep, STUCK);
+      assert.match(byRule, /"Weight".*stuck/);
+      assert.doesNotMatch(hiddenStep + byRule, /"Usual"/, "it has a default answer, so nobody gets stuck");
+      assert.doesNotMatch(opened + byGoodRule, /Weight/);
+    });
+    const light = weight.options[0].id;
+    await saysNo([{ target: "option", id: light, visible: false }], /visible/);
+    await saysNo([{ target: "option", id: light, price: { countryId: 41, price: 5 } }], /price/);
+    await saysNo([{ target: "option", id: light, label: "Light" }], /Nothing to change/);
+    await refused("preview_create_configurator", { name: "T", steps: [{ label: "A", questions: [{ ...need, options: [{ label: "a", price: 5 }] }] }] }, /price/);
+    await saysNo([{ target: "element", id: height.id, min: 200 }], /min 200 is above max 100/);
+    await saysNo([{ target: "element", id: height.id, defaultValue: "much" }], /must be a number/);
+    await saysNo([{ target: "element", id: height.id, defaultValue: "" }], /must be a number/);
+    await saysNo([{ target: "element", id: height.id, defaultValue: 99999 }], /outside its limits \(10 to 100\)/);
+    await saysNo([{ target: "element", id: height.id, max: 40 }], /default 50 is outside/);
+    await saysNo([{ target: "option", id: light, price: { countryId: 9999, amount: 5 } }], /no country 9999/);
+    const number = (q: object) => ({ name: "T", steps: [{ label: "A", questions: [{ label: "Width", type: "number", min: 1, max: 9, ...q }] }] });
+    await refused("preview_create_configurator", number({ min: 600, max: 200 }), /min 600 is above max 200/);
+    await refused("preview_create_configurator", number({ defaultValue: "much" }), /must be a number/);
+    const limits = await s.call("preview_form_edit", { formId, reason: "wider", edits: [{ target: "element", id: height.id, min: 200 }, { target: "element", id: height.id, max: 400, defaultValue: 300 }] });
+    const below = await hides([{ target: "option", id: light, price: { countryId: 41, amount: -5 } }]);
+    const newBelow = await warned("preview_add_configurator_steps", { formId, steps: [{ label: "A", questions: [{ ...need, options: [{ label: "Rebate", prices: { dk: -5 } }] }] }] });
+    check("takes new limits and a default together, and warns about a price below zero", () => {
+      assert.equal(limits.error, false, limits.text);
+      assert.match(below, /less than zero/);
+      assert.match(newBelow, /"Rebate"/);
+    });
+    await done("preview_restore", { backupId: asks.applied.data.backupId });
+
     // ---- settings, categories ----
     await roundTrip("changes a configurator's settings", "preview_form_settings", { formId, name: "Renamed", active: false, categoryIds: [10], imageIds: [44], translation: { da_name: "Navn" } }, () => ({ ...form.form, active: on(form.form.active), formCategories: (form.form.formCategories ?? []).map((x: any) => `#${x.id}`), images: (form.form.images ?? []).map((x: any) => `#${x.id}`) }));
     const categories = () => store["form-categories"].map((c) => [c.name, c.description, c.active, c.order, ...(isNew ? [c.translation, c.media_upload_image_id] : [])]);
@@ -352,6 +398,16 @@ async function run(version: AdminVersion) {
       assert.equal(String(width.default_value), "-2");
       assert.ok(radio.default_value !== twin.default_value);
       assert.ok(saves().flatMap(questions).every((e: any) => e.type === "number" || !(Number(e.default_value) < 0)), "a temporary id was sent as a default");
+    });
+    const live = await make("preview_form_settings", { formId: gate.id, active: true });
+    const hiddenAgain = await done("preview_restore", { backupId: live.applied.data.backupId });
+    const liveAtOnce = await s.call("preview_create_configurator", { name: "Now", active: true, steps: [{ label: "Look", questions: [choice("radio")] }] });
+    check("says what to ask before a configurator goes live, and only then", () => {
+      assert.equal(live.applied.data.verified, true, live.applied.text);
+      const ASK = /not yet the yes.*still examples/;
+      assert.match(live.preview.data.warnings.join(" "), ASK);
+      assert.match(liveAtOnce.data.warnings.join(" "), ASK);
+      assert.doesNotMatch([...fresh.preview.data.warnings, ...hiddenAgain.preview.data.warnings].join(" "), ASK);
     });
     const [paint] = questions(gate.structure);
     const firstRule = await done("preview_create_rule", { formId: gate.id, name: "No green", order: 1, condition: { value: { type: "option_selected", optionId: paint.options[0].id } }, effects: [{ type: "hide", optionId: paint.options[2].id }] });

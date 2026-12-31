@@ -62,7 +62,7 @@ That yes covers what the summary said, for this new configurator while customers
 
 **Ask separately, always**, because these are seen by customers or shared with other configurators:
 
-- making it visible to customers;
+- making it visible to customers. "Publish it" starts this and does not answer it: say which prices, sizes and texts are still examples, ask whether it can go live like that, and wait for the answer;
 - products and prices in the catalogue;
 - logo, colours and texts of the storefront, when there are other configurators or customers already use it;
 - anything about a configurator that was there before.

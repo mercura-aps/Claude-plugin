@@ -362,6 +362,13 @@ export function mockAdmin(version: AdminVersion, formId: number) {
       media.push({ id: next++, filename: f.name });
       return ok({ policies: [{ key: `uploads/${f.name}` }] });
     }
+    const itsSettings = /^\/dashboard\/forms\/(\d+)$/.exec(p);
+    const own = itsSettings && r.method === "PUT" && store.forms.find((x) => x.id === Number(itsSettings[1]));
+    if (own) {
+      const { formCategories, images, documentation_ids, ...rest } = JSON.parse(r.body);
+      Object.assign(own, rest, { formCategories: formCategories.map((id: number) => ({ id })), images: images.map((id: number) => ({ id })), documentations: documentation_ids.map((id: number) => ({ id })) });
+      return ok({ message: "Saved" });
+    }
     const made = /^\/dashboard\/api\/form\/(\d+)$/.exec(p);
     const form = made && store.forms.find((x) => x.id === Number(made[1]));
     if (form) {
